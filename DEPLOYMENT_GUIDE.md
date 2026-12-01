@@ -1,21 +1,31 @@
-# ExamSeat AI — Deployment Guide (Vercel + Railway)
+# ExamSeat AI — Railway Full-Stack Deployment Guide
 
-## 1. Environment Variables
+## 1. Architecture (3 Services in Railway Project)
 
-### Backend (`server/.env`)
+1. **PostgreSQL (`Postgres`)**: Managed Railway PostgreSQL database.
+2. **Backend (`rgmcseExam`)**: Express + TypeScript + Prisma (`railway.json`).
+3. **Frontend (`examseat-frontend`)**: React + Vite + Three.js served via `client/server.mjs` (`Dockerfile.frontend`).
+
+## 2. Environment Variables
+
+### Backend (`rgmcseExam` / `server/.env`)
 - `NODE_ENV=production`
+- `NPM_CONFIG_INCLUDE=dev` (**Required on Railway** so `npm ci` installs `typescript`, `prisma`, and `@types/*` during build)
 - `PORT=5000` (overridden automatically by Railway `$PORT`)
-- `DATABASE_URL=postgresql://...` (Railway PostgreSQL connection string — never commit secrets)
+- `DATABASE_URL=${{Postgres.DATABASE_URL}}` (Railway internal PostgreSQL connection string — never commit secrets)
 - `JWT_SECRET` (minimum 16–32 random bytes)
 - `JWT_REFRESH_SECRET` (distinct minimum 16–32 random bytes)
-- `CLIENT_URL=https://your-vercel-domain.vercel.app`
+- `CLIENT_URL=https://examseat-frontend-production.up.railway.app`
 - `APP_TIMEZONE=Asia/Kolkata`
 - `DEFAULT_PUBLICATION_MINUTES=20`
 - `STUDENT_VISIBILITY_MINUTES=10`
 - `DEV_FIXTURE_MODE=false` (**MUST be `false` in production** — never silently switch production to local storage)
 
-### Frontend (`client/.env` / Vercel Env)
-- `VITE_API_URL=https://your-railway-backend.up.railway.app/api/v1`
+### Frontend (`examseat-frontend` / `client/.env`)
+- `NODE_ENV=production`
+- `NPM_CONFIG_INCLUDE=dev`
+- `RAILWAY_DOCKERFILE_PATH=Dockerfile.frontend`
+- `VITE_API_URL=https://rgmcseexam-production.up.railway.app/api/v1`
 
 ## 2. Database Configuration & Migration (Railway PostgreSQL)
 
@@ -42,12 +52,11 @@
 - Healthcheck path: `/api/health` (also exposed at `/health`)
 - Readiness probe: `/ready` & `/api/ready` (verifies `SELECT 1` against PostgreSQL and returns `HTTP 503` if database is unreachable)
 
-## 4. Frontend Deployment (Vercel)
+## 5. Frontend Deployment (Railway)
 
-- Root directory: `client`
-- Build command: `npm run build`
-- Output directory: `dist`
-- SPA Rewrite config: [client/vercel.json](./client/vercel.json) rewrites all routes to `/index.html` so direct URL reloads on `/login`, `/admin/*`, and `/faculty/*` succeed without 404.
+- Build config: [Dockerfile.frontend](./Dockerfile.frontend) (`RAILWAY_DOCKERFILE_PATH=Dockerfile.frontend`)
+- Build command: `npm run build --workspace=client` (injects `VITE_API_URL` at Vite build time)
+- Start command: `npm run start --workspace=client` (`node client/server.mjs` listening on `0.0.0.0:$PORT` with React Router SPA fallback and `/health` probe)
 - Production bundle verification: When `import.meta.env.PROD` is `true`, `client/src/services/api.ts` defaults to relative `/api/v1` if `VITE_API_URL` is omitted (zero `localhost:5000` references in production bundles).
 
 ## 5. Backup & Rollback Procedure

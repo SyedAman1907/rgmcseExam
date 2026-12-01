@@ -32,7 +32,11 @@ Production-grade examination seating allocation, classroom visualization, approv
    - `npm run build` — Generate Prisma Client, compile server `dist/`, build client `dist/`
    - `npm start` — Run compiled production backend (`node dist/server.js`)
 
-## Documentation Index
+## Railway Full-Stack Deployment (3 Services)
+
+- **PostgreSQL (`Postgres`)**: Managed Railway PostgreSQL database (`${{Postgres.DATABASE_URL}}`).
+- **Backend (`rgmcseExam`)**: Node.js + Express + Prisma (`npm run build --workspace=server` / `npm run start --workspace=server`, `NPM_CONFIG_INCLUDE=dev`, `NODE_ENV=production`, `DEV_FIXTURE_MODE=false`, `CLIENT_URL=https://examseat-frontend-production.up.railway.app`).
+- **Frontend (`examseat-frontend`)**: React + Vite static build served via `client/server.mjs` (`Dockerfile.frontend`, `VITE_API_URL=https://rgmcseexam-production.up.railway.app/api/v1`).
 
 - [PRODUCTION_AUDIT.md](./PRODUCTION_AUDIT.md) — Audit log of bugs found, fixes applied, security & dependency findings
 - [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md) — Release gate status, readiness checks, and deployment prerequisites
