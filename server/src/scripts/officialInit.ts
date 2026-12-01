@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { prisma } from '../config/prisma.js';
+import { createClassroomWithSeats } from '../services/classroom.service.js';
 
 const OFFICIAL_SUBJECTS = [
   { name: 'Machine Learning', code: '20503060', abbreviation: 'ML', groups: ['GROUP_A', 'GROUP_B'] as const, sections: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'] },
@@ -168,9 +169,41 @@ async function runApply() {
         },
       });
     }
-  });
+  }, { timeout: 60000, maxWait: 10000 });
 
-  console.log('✅ Official academic structure, 7 subjects, 23 faculty, and 30 mappings initialized.');
+  const etRooms = [
+    { roomNumber: '3010', section: 'A1' },
+    { roomNumber: '3020', section: 'A2' },
+    { roomNumber: '3030', section: 'A3' },
+    { roomNumber: '3040', section: 'A4' },
+    { roomNumber: '3050', section: 'A5' },
+    { roomNumber: '3060', section: 'A6' },
+  ];
+
+  for (const r of etRooms) {
+    const existingRoom = await prisma.classroom.findUnique({ where: { roomNumber: r.roomNumber } });
+    if (!existingRoom) {
+      await createClassroomWithSeats({
+        name: `ET Block Room ${r.roomNumber}`,
+        roomNumber: r.roomNumber,
+        block: 'ET BLOCK',
+        floor: '3rd Floor',
+        rows: 5,
+        benchesPerRow: 3,
+        chairsPerBench: 5,
+        disabledSeatCodes: [],
+      });
+    }
+    const room = await prisma.classroom.findUnique({ where: { roomNumber: r.roomNumber } });
+    if (room) {
+      await prisma.section.updateMany({
+        where: { name: r.section },
+        data: { defaultClassroomId: room.id },
+      });
+    }
+  }
+
+  console.log('✅ Official academic structure, 7 subjects, 23 faculty, 30 mappings, and 6 ET Block classrooms initialized.');
 }
 
 async function runVerify() {

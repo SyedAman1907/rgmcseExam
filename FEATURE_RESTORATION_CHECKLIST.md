@@ -22,4 +22,4 @@
 | Dynamic Faculty Portal & Permissions | Tested | `server/src/routes/facultyPortal.routes.ts`, `client/src/pages/faculty/FacultyDashboardPage.tsx`, `App.tsx` | Faculty sees assigned subjects/sections/exams, downloads PDF/Excel, manages profile |
 | S-Shaped Serpentine Attendance & PDF/Excel | Tested | `server/src/reports/attendancePdf.ts`, `excelReport.ts`, `report.routes.ts`, `ReportsPage.tsx` | 5-column PDF with logos & final-page-only summary/signatures + Excel downloads (`%PDF`, `PK`) verified |
 | Audit Logs & Test Data Isolation | Tested | `server/src/routes/dashboard.routes.ts`, `AuditLogsPage.tsx`, `SettingsDataPage.tsx` | Live dashboard metrics, audit trail, & `DELETE TEST DATA` preview verified |
-| Live Railway PostgreSQL Migrations | Blocked | `server/prisma/schema.prisma`, `server/src/scripts/officialInit.ts` | Postponed: `tramway.proxy.rlwy.net:22966` unreachable (`P1001`) |
+| Live Railway PostgreSQL Migrations | Tested | `server/prisma/schema.prisma`, `server/prisma/migrations/0001_init/migration.sql`, `officialInit.ts` | `SELECT 1` & `prisma migrate status` up to date; 7 subjects, 23 faculty, 30 mappings, 6 ET rooms, Admin bootstrapped |
