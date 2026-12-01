@@ -35,9 +35,10 @@
 
 ## 3. Backend Deployment (Railway)
 
-- Root config: [railway.json](./railway.json)
-- Build command: `npm ci && npm run build`
-- Start command: `npm start` (binds to `0.0.0.0:$PORT`)
+- Root config: [railway.json](./railway.json) and [.dockerignore](./.dockerignore)
+- Install phase (managed automatically by Railway builder): `npm ci` (runs **once** before `COPY . /app/.`)
+- Custom Build command: `npm run build --workspace=server` (`npx prisma generate && tsc` — generates Prisma Client without requiring a live DB connection and compiles `server/dist/server.js`)
+- Start command: `npm run start --workspace=server` (`node dist/server.js`, binds to `0.0.0.0:$PORT`)
 - Healthcheck path: `/api/health` (also exposed at `/health`)
 - Readiness probe: `/ready` & `/api/ready` (verifies `SELECT 1` against PostgreSQL and returns `HTTP 503` if database is unreachable)
 
