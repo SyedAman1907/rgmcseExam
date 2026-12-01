@@ -1,0 +1,36 @@
+{
+  "name": "examseat-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ExamSeat AI — Examination Seating Allocation & Academic Examination Management Platform for RGMCET CSE",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "install:all": "npm install",
+    "dev": "node -e \"const {spawn}=require('child_process'); spawn('npm',['run','dev:server'],{stdio:'inherit',shell:true}); spawn('npm',['run','dev:client'],{stdio:'inherit',shell:true});\"",
+    "dev:server": "npm --workspace=server run dev",
+    "dev:client": "npm --workspace=client run dev",
+    "build": "npm --workspace=server run build && npm --workspace=client run build",
+    "build:server": "npm --workspace=server run build",
+    "build:client": "npm --workspace=client run build",
+    "start": "npm --workspace=server run start",
+    "lint": "npm --workspace=server run lint && npm --workspace=client run lint",
+    "typecheck": "npm --workspace=server run typecheck && npm --workspace=client run typecheck",
+    "test": "npm --workspace=server run test && npm --workspace=client run test",
+    "db:generate": "npm --workspace=server run prisma:generate",
+    "db:validate": "npm --workspace=server run prisma:validate",
+    "db:status": "npx --workspace=server prisma migrate status",
+    "db:migrate": "npm --workspace=server run prisma:migrate",
+    "db:verify": "npx --workspace=server tsx src/scripts/officialInit.ts --mode=verify",
+    "admin:bootstrap": "npm --workspace=server run bootstrap:admin",
+    "import:official:preview": "npx --workspace=server tsx src/scripts/officialInit.ts --mode=preview",
+    "import:official:apply": "npx --workspace=server tsx src/scripts/officialInit.ts --mode=apply",
+    "import:official:verify": "npx --workspace=server tsx src/scripts/officialInit.ts --mode=verify"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}

@@ -1,0 +1,112 @@
+import crypto from 'node:crypto';
+import { prisma } from '../config/prisma.js';
+import { logger } from '../config/logger.js';
+import { isDevFixtureMode } from '../config/devFixtures.js';
+import { getLocalStore } from '../config/localStore.js';
+
+const INSTANCE_ID = crypto.randomUUID();
+const LOCK_KEY = 'EXAM_PUBLICATION_SCHEDULER';
+const LOCK_TTL_MS = 25_000;
+let intervalHandle: NodeJS.Timeout | null = null;
+
+async function acquireLock(): Promise<boolean> {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + LOCK_TTL_MS);
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.schedulerLock.findUnique({ where: { lockKey: LOCK_KEY } });
+      if (existing && existing.expiresAt > now && existing.lockedBy !== INSTANCE_ID) {
+        throw new Error('LOCK_HELD');
+      }
+      await tx.schedulerLock.upsert({
+        where: { lockKey: LOCK_KEY },
+        update: { lockedBy: INSTANCE_ID, lockedAt: now, expiresAt },
+        create: { lockKey: LOCK_KEY, lockedBy: INSTANCE_ID, lockedAt: now, expiresAt },
+      });
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function runSchedulerTick(): Promise<void> {
+  if (isDevFixtureMode()) {
+    try {
+      getLocalStore();
+    } catch (err) {
+      logger.error({ err }, 'Error syncing local store exam statuses');
+    }
+    return;
+  }
+
+  const acquired = await acquireLock();
+  if (!acquired) return;
+
+  const now = new Date();
+
+  try {
+    // 1. Publish confirmed examinations whose publicationTime has arrived
+    const toPublish = await prisma.examination.findMany({
+      where: {
+        status: 'PUBLICATION_SCHEDULED',
+        publicationConfirmed: true,
+        publicationTime: { lte: now },
+      },
+      select: { id: true },
+    });
+
+    for (const exam of toPublish) {
+      await prisma.$transaction([
+        prisma.examination.update({
+          where: { id: exam.id },
+          data: { status: 'PUBLISHED' },
+        }),
+        prisma.publicationJob.updateMany({
+          where: { examinationId: exam.id, status: 'PENDING' },
+          data: { status: 'COMPLETED', executedAt: now },
+        }),
+      ]);
+      logger.info({ examinationId: exam.id }, 'Scheduler published examination');
+    }
+
+    // 2. Mark PUBLISHED examinations as ONGOING at startTime
+    await prisma.examination.updateMany({
+      where: {
+        status: 'PUBLISHED',
+        startTime: { lte: now },
+        endTime: { gt: now },
+      },
+      data: { status: 'ONGOING' },
+    });
+
+    // 3. Mark ONGOING or PUBLISHED examinations as COMPLETED at endTime
+    await prisma.examination.updateMany({
+      where: {
+        status: { in: ['PUBLISHED', 'ONGOING'] },
+        endTime: { lte: now },
+      },
+      data: { status: 'COMPLETED' },
+    });
+  } catch (err) {
+    logger.error({ err }, 'Error in publication scheduler tick');
+  }
+}
+
+export function startPublicationScheduler(intervalMs = 30_000) {
+  if (intervalHandle) return;
+  void runSchedulerTick();
+  intervalHandle = setInterval(() => {
+    void runSchedulerTick();
+  }, intervalMs);
+  logger.info({ intervalMs, instanceId: INSTANCE_ID }, 'Publication scheduler started');
+}
+
+export function stopPublicationScheduler() {
+  if (intervalHandle) {
+    clearInterval(intervalHandle);
+    intervalHandle = null;
+    logger.info('Publication scheduler stopped');
+  }
+}

@@ -1,0 +1,415 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { OrbitControls, Text } from '@react-three/drei';
+import * as THREE from 'three';
+import {
+  RotateCcw,
+  Play,
+  Pause,
+  SkipForward,
+  Maximize2,
+  Minimize2,
+  Eye,
+  Compass,
+} from 'lucide-react';
+
+type ViewMode = 'OVERVIEW' | 'FIND_SEAT';
+
+interface Classroom3DSceneProps {
+  rows: number;
+  benchesPerRow: number;
+  chairsPerBench: number;
+  targetRow: number;
+  targetBench: number;
+  targetChair: number;
+  seatCode: string;
+  questionPaperSet?: string;
+}
+
+function CameraController({
+  viewMode,
+  playing,
+  completed,
+  targetPos,
+  classroomCenter,
+  classroomSize,
+  onComplete,
+}: {
+  viewMode: ViewMode;
+  playing: boolean;
+  completed: boolean;
+  targetPos: [number, number, number];
+  classroomCenter: [number, number, number];
+  classroomSize: [number, number, number];
+  onComplete: () => void;
+}) {
+  const { camera, size } = useThree();
+  const progress = useRef(0);
+
+  useEffect(() => {
+    progress.current = 0;
+  }, [viewMode, targetPos[0], targetPos[2]]);
+
+  useEffect(() => {
+    const aspect = size.width / Math.max(1, size.height);
+    const maxDim = Math.max(classroomSize[0], classroomSize[2]);
+    const dist = aspect < 1 ? maxDim * 1.35 : maxDim * 0.95;
+
+    if (viewMode === 'OVERVIEW') {
+      camera.position.set(
+        classroomCenter[0] + dist * 0.6,
+        dist * 0.65,
+        classroomCenter[2] + dist * 0.8
+      );
+      camera.lookAt(classroomCenter[0], 0.4, classroomCenter[2]);
+      camera.updateProjectionMatrix();
+    } else if (completed) {
+      // Snap cleanly to the assigned chair when Skip is pressed
+      camera.position.set(targetPos[0] + 1.4, 2.0, targetPos[2] + 2.2);
+      camera.lookAt(targetPos[0], 0.5, targetPos[2]);
+      camera.updateProjectionMatrix();
+    }
+  }, [viewMode, completed, size.width, size.height, camera, classroomCenter, classroomSize, targetPos]);
+
+  useFrame((_state, delta) => {
+    if (viewMode !== 'FIND_SEAT' || !playing || completed || progress.current >= 1) return;
+    progress.current = Math.min(1, progress.current + delta * 0.35);
+    // Cubic ease-out for smooth deceleration approaching the assigned chair
+    const t = 1 - Math.pow(1 - progress.current, 3);
+
+    const start = new THREE.Vector3(-3.5, 3.2, -2.5);
+    const aislePoint = new THREE.Vector3(-2.2, 2.4, targetPos[2]);
+    const end = new THREE.Vector3(targetPos[0] + 1.4, 2.0, targetPos[2] + 2.2);
+
+    const pos = t < 0.5 ? start.lerp(aislePoint, t * 2) : aislePoint.lerp(end, (t - 0.5) * 2);
+    camera.position.copy(pos);
+    camera.lookAt(targetPos[0], 0.5, targetPos[2]);
+
+    if (progress.current >= 1) {
+      onComplete();
+    }
+  });
+
+  return null;
+}
+
+export default function Classroom3DScene({
+  rows,
+  benchesPerRow,
+  chairsPerBench,
+  targetRow,
+  targetBench,
+  targetChair,
+  seatCode,
+  questionPaperSet = 'SET_A',
+}: Classroom3DSceneProps) {
+  const [viewMode, setViewMode] = useState<ViewMode>('FIND_SEAT');
+  const [playing, setPlaying] = useState(true);
+  const [completed, setCompleted] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [animKey, setAnimKey] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // Shared geometries & materials to prevent WebGL memory churn
+  const sharedGeos = useMemo(() => {
+    const benchWidth = chairsPerBench * 0.75 + 0.15;
+    return {
+      seatPan: new THREE.BoxGeometry(0.42, 0.06, 0.42),
+      backrest: new THREE.BoxGeometry(0.42, 0.42, 0.06),
+      leg: new THREE.BoxGeometry(0.05, 0.38, 0.05),
+      deskTop: new THREE.BoxGeometry(benchWidth, 0.06, 0.5),
+      deskLeg: new THREE.BoxGeometry(0.06, 0.68, 0.06),
+      paper: new THREE.BoxGeometry(0.24, 0.02, 0.32),
+    };
+  }, [chairsPerBench]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(sharedGeos).forEach((g) => g.dispose());
+    };
+  }, [sharedGeos]);
+
+  useEffect(() => {
+    setCompleted(false);
+    setPlaying(true);
+    setAnimKey((k) => k + 1);
+  }, [seatCode]);
+
+  const getChairPos = (r: number, b: number, c: number): [number, number, number] => [
+    (b - 1) * (chairsPerBench * 0.8 + 1.2) + (c - 1) * 0.75,
+    0.38,
+    (r - 1) * 1.8,
+  ];
+
+  const getBenchCenter = (r: number, b: number): [number, number, number] => {
+    const firstX = (b - 1) * (chairsPerBench * 0.8 + 1.2);
+    const lastX = firstX + (chairsPerBench - 1) * 0.75;
+    return [(firstX + lastX) / 2, 0.68, (r - 1) * 1.8 - 0.55];
+  };
+
+  const targetPos = useMemo(
+    () => getChairPos(targetRow, targetBench, targetChair),
+    [targetRow, targetBench, targetChair, chairsPerBench]
+  );
+
+  const classroomSize = useMemo<[number, number, number]>(() => {
+    const width = benchesPerRow * (chairsPerBench * 0.8 + 1.2);
+    const depth = rows * 1.8;
+    return [width, 3.5, depth];
+  }, [rows, benchesPerRow, chairsPerBench]);
+
+  const classroomCenter = useMemo<[number, number, number]>(
+    () => [classroomSize[0] / 2 - 1, 0, classroomSize[2] / 2],
+    [classroomSize]
+  );
+
+  async function toggleFullscreen() {
+    if (!fullscreen) {
+      try {
+        await containerRef.current?.requestFullscreen?.();
+      } catch {
+        // fallback to fixed-position immersive mode
+      }
+      setFullscreen(true);
+    } else {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
+      setFullscreen(false);
+    }
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={
+        fullscreen
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#1C1C1E]'
+          : 'rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] overflow-hidden shadow-xs'
+      }
+    >
+      {/* Floating Control Toolbar */}
+      <div className="p-2.5 sm:p-3 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'FIND_SEAT', label: 'Find My Seat', icon: <Compass className="w-3.5 h-3.5" /> },
+              { id: 'OVERVIEW', label: 'Room Overview', icon: <Eye className="w-3.5 h-3.5" /> },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                setViewMode(m.id);
+                if (m.id === 'FIND_SEAT') {
+                  setCompleted(false);
+                  setAnimKey((k) => k + 1);
+                  setPlaying(true);
+                }
+              }}
+              className={`min-h-[44px] sm:min-h-[34px] px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 transition ${
+                viewMode === m.id
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'border border-[var(--border-color)] bg-[var(--bg-primary)] text-[var(--text-primary)]'
+              }`}
+            >
+              {m.icon}
+              <span>{m.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {viewMode === 'FIND_SEAT' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setPlaying((p) => !p)}
+                className="min-h-[44px] sm:min-h-[34px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+              >
+                {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{playing ? 'Pause' : 'Play'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlaying(false);
+                  setCompleted(true);
+                }}
+                className="min-h-[44px] sm:min-h-[34px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Skip</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompleted(false);
+                  setAnimKey((k) => k + 1);
+                  setPlaying(true);
+                }}
+                className="min-h-[44px] sm:min-h-[34px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Replay</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="min-h-[44px] sm:min-h-[34px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+            aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          >
+            {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Responsive 3D Canvas */}
+      <div
+        className={
+          fullscreen
+            ? 'flex-1 w-full bg-[#111714] touch-none'
+            : 'h-[58dvh] min-h-[340px] sm:h-[460px] w-full bg-[#111714] touch-none'
+        }
+      >
+        <Canvas
+          key={animKey}
+          dpr={[1, 1.5]}
+          camera={{ position: [-3.5, 3.2, -2.5], fov: 50, near: 0.1, far: 100 }}
+        >
+          <ambientLight intensity={0.8} />
+          <directionalLight position={[6, 12, 6]} intensity={0.95} />
+
+          <OrbitControls
+            enabled={!(viewMode === 'FIND_SEAT' && playing)}
+            autoRotate={false}
+            enableDamping
+            dampingFactor={0.08}
+            maxPolarAngle={Math.PI / 2 - 0.05}
+            minDistance={2}
+            maxDistance={28}
+            target={completed && viewMode === 'FIND_SEAT' ? targetPos : classroomCenter}
+          />
+
+          <CameraController
+            viewMode={viewMode}
+            playing={playing}
+            completed={completed}
+            targetPos={targetPos}
+            classroomCenter={classroomCenter}
+            classroomSize={classroomSize}
+            onComplete={() => {
+              setPlaying(false);
+              setCompleted(true);
+            }}
+          />
+
+          {/* Floor */}
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[classroomCenter[0], 0, classroomCenter[2]]}>
+            <planeGeometry args={[classroomSize[0] + 10, classroomSize[2] + 10]} />
+            <meshStandardMaterial color="#1f2937" />
+          </mesh>
+
+          {/* Entrance Marker */}
+          <mesh position={[-3.2, 0.02, -2.0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[1.4, 1.0]} />
+            <meshStandardMaterial color="#007AFF" opacity={0.35} transparent />
+          </mesh>
+
+          {/* Blackboard / Podium */}
+          <mesh position={[classroomCenter[0], 1.5, -2.2]}>
+            <boxGeometry args={[Math.max(4, classroomSize[0] * 0.6), 1.6, 0.15]} />
+            <meshStandardMaterial color="#064e3b" />
+          </mesh>
+
+          {/* Benches & Detailed Chairs */}
+          {Array.from({ length: rows }, (_, rIdx) =>
+            Array.from({ length: benchesPerRow }, (_, bIdx) => {
+              const r = rIdx + 1;
+              const b = bIdx + 1;
+              const deskCenter = getBenchCenter(r, b);
+              const benchHalfW = (chairsPerBench * 0.75 + 0.15) / 2 - 0.1;
+
+              return (
+                <group key={`bench-${r}-${b}`}>
+                  {/* White/Grey Examination Desk */}
+                  <mesh position={deskCenter} geometry={sharedGeos.deskTop}>
+                    <meshStandardMaterial color="#E2E8F0" />
+                  </mesh>
+                  <mesh position={[deskCenter[0] - benchHalfW, 0.34, deskCenter[2]]} geometry={sharedGeos.deskLeg}>
+                    <meshStandardMaterial color="#64748B" />
+                  </mesh>
+                  <mesh position={[deskCenter[0] + benchHalfW, 0.34, deskCenter[2]]} geometry={sharedGeos.deskLeg}>
+                    <meshStandardMaterial color="#64748B" />
+                  </mesh>
+
+                  {Array.from({ length: chairsPerBench }, (_, cIdx) => {
+                    const c = cIdx + 1;
+                    const isTarget = r === targetRow && b === targetBench && c === targetChair;
+                    const pos = getChairPos(r, b, c);
+                    const chairColor = isTarget ? '#007AFF' : '#25354D';
+                    const emissive = isTarget ? '#007AFF' : '#000000';
+                    const emissiveIntensity = isTarget ? 0.55 : 0;
+
+                    return (
+                      <group key={`${r}-${b}-${c}`} position={[pos[0], 0, pos[2]]}>
+                        {/* Seat pan */}
+                        <mesh position={[0, 0.38, 0]} geometry={sharedGeos.seatPan}>
+                          <meshStandardMaterial color={chairColor} emissive={emissive} emissiveIntensity={emissiveIntensity} />
+                        </mesh>
+                        {/* Backrest */}
+                        <mesh position={[0, 0.6, 0.19]} geometry={sharedGeos.backrest}>
+                          <meshStandardMaterial color={chairColor} emissive={emissive} emissiveIntensity={emissiveIntensity} />
+                        </mesh>
+                        {/* Chair legs */}
+                        <mesh position={[-0.17, 0.19, -0.17]} geometry={sharedGeos.leg}>
+                          <meshStandardMaterial color="#475569" />
+                        </mesh>
+                        <mesh position={[0.17, 0.19, -0.17]} geometry={sharedGeos.leg}>
+                          <meshStandardMaterial color="#475569" />
+                        </mesh>
+                        <mesh position={[-0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
+                          <meshStandardMaterial color="#475569" />
+                        </mesh>
+                        <mesh position={[0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
+                          <meshStandardMaterial color="#475569" />
+                        </mesh>
+                        {/* Question paper sheet on desk for assigned seat */}
+                        {isTarget && (
+                          <mesh position={[0, 0.72, -0.55]} geometry={sharedGeos.paper}>
+                            <meshStandardMaterial color="#FFFFFF" emissive="#60A5FA" emissiveIntensity={0.35} />
+                          </mesh>
+                        )}
+                      </group>
+                    );
+                  })}
+                </group>
+              );
+            })
+          )}
+
+          <Text
+            position={[targetPos[0], 1.25, targetPos[2]]}
+            fontSize={0.3}
+            color="#FFFFFF"
+            anchorX="center"
+            anchorY="middle"
+          >
+            {`${seatCode} • ${questionPaperSet.replace('SET_', 'Set ')}`}
+          </Text>
+        </Canvas>
+      </div>
+      {completed && viewMode === 'FIND_SEAT' && (
+        <div className="px-4 py-2.5 bg-[var(--selected-bg)] border-t border-[var(--border-color)] text-xs font-medium text-[var(--accent-primary)] text-center">
+          You&apos;ve reached your seat ({seatCode})! You&apos;re all set. Give it your best!
+        </div>
+      )}
+    </div>
+  );
+}

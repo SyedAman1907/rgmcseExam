@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+:root {
+  /* Light mode: Apple-inspired neutral & blue */
+  --bg-primary: #F5F5F7;
+  --bg-secondary: #FFFFFF;
+  --text-primary: #1D1D1F;
+  --text-secondary: #636366;
+  --accent-primary: #007AFF;
+  --accent-hover: #0066D6;
+  --selected-bg: #EAF3FF;
+  --border-color: #E5E5EA;
+  --success: #34C759;
+  --warning: #FF9500;
+  --error: #FF3B30;
+}
+
+.dark {
+  /* Dark mode */
+  --bg-primary: #1C1C1E;
+  --bg-secondary: #2C2C2E;
+  --text-primary: #F5F5F7;
+  --text-secondary: #AAAAAA;
+  --accent-primary: #0A84FF;
+  --accent-hover: #0070E0;
+  --selected-bg: rgba(10, 132, 255, 0.16);
+  --border-color: #38383A;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-heading {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes text-shimmer {
+  0% {
+    background-position: 200% center;
+  }
+  100% {
+    background-position: -200% center;
+  }
+}
+
+.animate-text-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0%,
+    var(--text-primary) 45%,
+    var(--accent-primary) 50%,
+    var(--text-primary) 55%,
+    var(--text-secondary) 100%
+  );
+  background-size: 200% auto;
+  color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: text-shimmer 2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-text-shimmer {
+    animation: none;
+    color: var(--text-secondary);
+    background: none;
+  }
+}

@@ -1,0 +1,42 @@
+# ExamSeat AI
+
+**Institution:** Rajeev Gandhi Memorial College of Engineering & Technology (Autonomous), Nandyal  
+**Department:** Computer Science and Engineering  
+
+Production-grade examination seating allocation, classroom visualization, approval workflow, attendance PDF/Excel reporting, and academic examination management platform.
+
+## Architecture & Roles
+
+- **Backend (`server/`)**: Node.js, Express, TypeScript, Prisma ORM, PostgreSQL (production) / persistent local repository (`DEV_FIXTURE_MODE=true` for local development when external DB is unreachable), PDFKit, ExcelJS, Pino structured logging.
+- **Frontend (`client/`)**: React 19, Vite, TypeScript, Tailwind CSS v4, TanStack Query, Zustand, Three.js / React Three Fiber (lazy-loaded with automatic 2D WebGL fallback).
+- **Roles**:
+  - **Administrator (`ADMIN`)**: Academic Setup, Faculty Management, Subjects, Faculty–Subject Allocations, Students & Rosters, Classrooms, Examination Creation & Mandatory Approval Queue (`PENDING_APPROVAL` → `APPROVED`), Publication, Reports & Timetable, Audit Logs, Secure Test Data Isolation.
+  - **Faculty (`FACULTY`)**: Scoped Subject/Section Portal, Semester Nominal Roster Uploads, Examination Creation & Seating Generation (submits to Admin Approval), Digital Attendance Marking, Authenticated PDF/Excel Reports, Profile & Password Security.
+  - **Student (`STUDENT`)**: Public unauthenticated Seat Finder (`POST /api/public/student/seat-lookup`) using only registration number — no login, cookies, or tokens required.
+
+## Quick Local Development
+
+1. Configure `server/.env` (from [server/.env.example](file:///c:/Users/ZUBERIYA/OneDrive/Desktop/examSeatAi/server/.env.example)) and `client/.env` (from [client/.env.example](file:///c:/Users/ZUBERIYA/OneDrive/Desktop/examSeatAi/client/.env.example)).
+2. Install dependencies:
+   ```bash
+   npm install
+   ```
+3. Run both frontend (`http://localhost:5173`) and backend (`http://localhost:5000`) concurrently:
+   ```bash
+   npm run dev
+   ```
+4. Useful workspace commands:
+   - `npm run lint` — TypeScript check across server & client
+   - `npm run typecheck` — Full strict typecheck
+   - `npm run test` — Run unit test suites
+   - `npm run build` — Generate Prisma Client, compile server `dist/`, build client `dist/`
+   - `npm start` — Run compiled production backend (`node dist/server.js`)
+
+## Documentation Index
+
+- [PRODUCTION_AUDIT.md](./PRODUCTION_AUDIT.md) — Audit log of bugs found, fixes applied, security & dependency findings
+- [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md) — Release gate status, readiness checks, and deployment prerequisites
+- [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md) — Vercel (Frontend), Railway (Backend), and Railway PostgreSQL setup, migrations, backup & rollback
+- [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) — Complete REST API specification & error codes
+- [TEST_REPORT.md](./TEST_REPORT.md) — Measured build, unit, E2E, persistence, and load-test results
+- [FEATURE_RESTORATION_CHECKLIST.md](./FEATURE_RESTORATION_CHECKLIST.md) & [BUILD_PROGRESS.md](./BUILD_PROGRESS.md)

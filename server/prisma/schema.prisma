@@ -1,0 +1,574 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  ADMIN
+  FACULTY
+  STUDENT
+}
+
+enum StudentYear {
+  I_YEAR
+  II_YEAR
+  III_YEAR
+  IV_YEAR
+}
+
+enum Semester {
+  I_SEMESTER
+  II_SEMESTER
+}
+
+enum SectionGroup {
+  GROUP_A
+  GROUP_B
+}
+
+enum ExamSession {
+  AM
+  PM
+}
+
+enum ExamType {
+  UNIT_1
+  UNIT_2
+  UNIT_3
+  UNIT_4
+  UNIT_5
+  MID_1
+  MID_2
+  MID_3
+  MID_4
+  MID_5
+}
+
+enum ExamStatus {
+  DRAFT
+  SCHEDULED
+  ALLOCATED
+  VERIFIED
+  PUBLICATION_SCHEDULED
+  PUBLISHED
+  ONGOING
+  COMPLETED
+  CANCELLED
+}
+
+enum QuestionPaperSet {
+  SET_A
+  SET_B
+  SET_C
+}
+
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+}
+
+enum JobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AdjacencyType {
+  HORIZONTAL
+  VERTICAL
+  DIAGONAL
+}
+
+// ==========================================
+// 1. AUTHENTICATION & USERS
+// ==========================================
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  username     String   @unique
+  passwordHash String
+  fullName     String
+  role         Role
+  isActive     Boolean  @default(true)
+
+  // Faculty-specific fields
+  facultyId   String? @unique
+  department  String  @default("Computer Science and Engineering")
+  designation String?
+
+  // Student link (if user has student portal login)
+  studentId String?  @unique @db.Uuid
+  student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  refreshTokens          RefreshToken[]
+  facultyMappings        FacultySubjectMapping[]
+  createdExaminations    Examination[]           @relation("ExamCreatedBy")
+  examinationSections    ExaminationSection[]
+  allocationVersions     AllocationVersion[]
+  mappingJobs            MappingJob[]
+  importHistories        ImportHistory[]
+  auditLogs              AuditLog[]
+
+  @@index([role, isActive])
+  @@index([facultyId])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ==========================================
+// 2. ACADEMIC STRUCTURE
+// ==========================================
+
+model AcademicYear {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique // e.g. "2026-2027"
+  isDefault Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cohorts AcademicCohort[]
+}
+
+model AcademicCohort {
+  id             String       @id @default(uuid()) @db.Uuid
+  academicYearId String       @db.Uuid
+  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  studentYear    StudentYear
+  semester       Semester
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  subjects        Subject[]
+  enrollments     StudentEnrollment[]
+  facultyMappings FacultySubjectMapping[]
+  examinations    Examination[]
+
+  @@unique([academicYearId, studentYear, semester])
+  @@index([academicYearId])
+}
+
+model Section {
+  id                 String       @id @default(uuid()) @db.Uuid
+  name               String       @unique // e.g., A1, A2, A3, A4, A5, A6
+  group              SectionGroup
+  department         String       @default("Computer Science and Engineering")
+  defaultClassroomId String?      @db.Uuid
+  defaultClassroom   Classroom?   @relation(fields: [defaultClassroomId], references: [id], onDelete: SetNull)
+  isActive           Boolean      @default(true)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  enrollments         StudentEnrollment[]
+  facultyMappings     FacultySubjectMapping[]
+  examinationSections ExaminationSection[]
+  seatingAllocations  SeatingAllocation[]
+
+  @@index([group, isActive])
+}
+
+model Subject {
+  id                 String         @id @default(uuid()) @db.Uuid
+  name               String
+  code               String
+  abbreviation       String?
+  cohortId           String         @db.Uuid
+  cohort             AcademicCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  department         String         @default("Computer Science and Engineering")
+  applicableGroups   SectionGroup[]
+  applicableSections String[]       // e.g. ["A1", "A2", "A3", "A4", "A5", "A6"]
+  isActive           Boolean        @default(true)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  facultyMappings FacultySubjectMapping[]
+  examinations    Examination[]
+
+  @@unique([code, cohortId])
+  @@index([cohortId])
+  @@index([code])
+}
+
+// ==========================================
+// 3. PERMANENT STUDENTS & ROSTERS
+// ==========================================
+
+model Student {
+  id                 String   @id @default(uuid()) @db.Uuid
+  registrationNumber String   @unique
+  fullName           String
+  department         String   @default("Computer Science and Engineering")
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user               User?
+  enrollments        StudentEnrollment[]
+  rosterMemberships  RosterMembership[]
+  seatingAllocations SeatingAllocation[]
+
+  @@index([registrationNumber])
+  @@index([fullName])
+}
+
+model StudentEnrollment {
+  id        String         @id @default(uuid()) @db.Uuid
+  studentId String         @db.Uuid
+  student   Student        @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  cohortId  String         @db.Uuid
+  cohort    AcademicCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  sectionId String         @db.Uuid
+  section   Section        @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  group     SectionGroup
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@unique([studentId, cohortId])
+  @@index([cohortId, sectionId])
+  @@index([cohortId, group])
+}
+
+model FacultySubjectMapping {
+  id            String         @id @default(uuid()) @db.Uuid
+  facultyUserId String         @db.Uuid
+  faculty       User           @relation(fields: [facultyUserId], references: [id], onDelete: Restrict)
+  subjectId     String         @db.Uuid
+  subject       Subject        @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  cohortId      String         @db.Uuid
+  cohort        AcademicCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  sectionId     String         @db.Uuid
+  section       Section        @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  rosterMemberships RosterMembership[]
+
+  @@unique([subjectId, cohortId, sectionId])
+  @@index([facultyUserId])
+  @@index([cohortId, sectionId])
+}
+
+model RosterMembership {
+  id        String                @id @default(uuid()) @db.Uuid
+  mappingId String                @db.Uuid
+  mapping   FacultySubjectMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  studentId String                @db.Uuid
+  student   Student               @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  createdAt DateTime              @default(now())
+
+  @@unique([mappingId, studentId])
+  @@index([studentId])
+}
+
+// ==========================================
+// 4. CLASSROOMS & PHYSICAL SEATS
+// ==========================================
+
+model Classroom {
+  id              String   @id @default(uuid()) @db.Uuid
+  name            String
+  roomNumber      String   @unique
+  block           String   @default("ET BLOCK")
+  floor           String   @default("3rd Floor")
+  totalCapacity   Int
+  usableCapacity  Int
+  rows            Int
+  benchesPerRow   Int
+  chairsPerBench  Int
+  aisleConfig     Json?    // e.g. aisle positions between benches
+  layoutConfirmed Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  defaultForSections Section[]
+  seats              ClassroomSeat[]
+  adjacencies        SeatAdjacency[]
+  reservations       ClassroomReservation[]
+  seatingAllocations SeatingAllocation[]
+
+  @@index([block, isActive])
+}
+
+model ClassroomSeat {
+  id          String    @id @default(uuid()) @db.Uuid
+  classroomId String    @db.Uuid
+  classroom   Classroom @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  row         Int
+  bench       Int
+  chair       Int
+  seatCode    String    // e.g., R2-B3-C4
+  isDisabled  Boolean   @default(false)
+  posX        Float     @default(0)
+  posY        Float     @default(0)
+  posZ        Float     @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  adjacenciesFrom    SeatAdjacency[]     @relation("SeatFrom")
+  adjacenciesTo      SeatAdjacency[]     @relation("SeatTo")
+  seatingAllocations SeatingAllocation[]
+
+  @@unique([classroomId, row, bench, chair])
+  @@index([classroomId, isDisabled])
+}
+
+model SeatAdjacency {
+  id             String        @id @default(uuid()) @db.Uuid
+  classroomId    String        @db.Uuid
+  classroom      Classroom     @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  seatId         String        @db.Uuid
+  seat           ClassroomSeat @relation("SeatFrom", fields: [seatId], references: [id], onDelete: Cascade)
+  adjacentSeatId String        @db.Uuid
+  adjacentSeat   ClassroomSeat @relation("SeatTo", fields: [adjacentSeatId], references: [id], onDelete: Cascade)
+  adjacencyType  AdjacencyType @default(HORIZONTAL)
+
+  @@unique([seatId, adjacentSeatId])
+  @@index([classroomId])
+}
+
+// ==========================================
+// 5. EXAMINATIONS & SEATING ALLOCATIONS
+// ==========================================
+
+model Examination {
+  id                   String         @id @default(uuid()) @db.Uuid
+  cohortId             String         @db.Uuid
+  cohort               AcademicCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  subjectId            String         @db.Uuid
+  subject              Subject        @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  title                String
+  examType             ExamType
+  customExamType       String?
+  examDate             DateTime       @db.Timestamptz(6)
+  session              ExamSession
+  startTime            DateTime       @db.Timestamptz(6)
+  endTime              DateTime       @db.Timestamptz(6)
+  publicationTime      DateTime       @db.Timestamptz(6)
+  visibilityEndTime    DateTime       @db.Timestamptz(6)
+  status               ExamStatus     @default(DRAFT)
+  publicationConfirmed Boolean        @default(false)
+  createdById          String         @db.Uuid
+  createdBy            User           @relation("ExamCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledAt          DateTime?      @db.Timestamptz(6)
+  cancelReason         String?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  sections           ExaminationSection[]
+  reservations       ClassroomReservation[]
+  allocationVersions AllocationVersion[]
+  seatingAllocations SeatingAllocation[]
+  publicationJobs    PublicationJob[]
+
+  @@index([cohortId, status])
+  @@index([startTime, endTime])
+  @@index([status, publicationTime])
+  @@index([examDate])
+}
+
+model ExaminationSection {
+  id                   String      @id @default(uuid()) @db.Uuid
+  examinationId        String      @db.Uuid
+  examination          Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  sectionId            String      @db.Uuid
+  section              Section     @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  facultyUserId        String      @db.Uuid
+  faculty              User        @relation(fields: [facultyUserId], references: [id], onDelete: Restrict)
+  facultyNameSnapshot  String
+  studentCountSnapshot Int
+
+  @@unique([examinationId, sectionId])
+  @@index([facultyUserId])
+}
+
+model ClassroomReservation {
+  id            String            @id @default(uuid()) @db.Uuid
+  examinationId String            @db.Uuid
+  examination   Examination       @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  classroomId   String            @db.Uuid
+  classroom     Classroom         @relation(fields: [classroomId], references: [id], onDelete: Restrict)
+  startTime     DateTime          @db.Timestamptz(6)
+  endTime       DateTime          @db.Timestamptz(6)
+  status        ReservationStatus @default(ACTIVE)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([classroomId, status, startTime, endTime])
+  @@index([examinationId])
+}
+
+model AllocationVersion {
+  id                String      @id @default(uuid()) @db.Uuid
+  examinationId     String      @db.Uuid
+  examination       Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  versionNumber     Int
+  generatedById     String      @db.Uuid
+  generatedBy       User        @relation(fields: [generatedById], references: [id], onDelete: Restrict)
+  randomSeed        String
+  studentSnapshot   Json
+  classroomSnapshot Json
+  setDistribution   Json
+  validationResult  Json
+  isCurrent         Boolean     @default(true)
+  generatedAt       DateTime    @default(now())
+
+  allocations SeatingAllocation[]
+
+  @@unique([examinationId, versionNumber])
+  @@index([examinationId, isCurrent])
+}
+
+model SeatingAllocation {
+  id                  String            @id @default(uuid()) @db.Uuid
+  examinationId       String            @db.Uuid
+  examination         Examination       @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  allocationVersionId String            @db.Uuid
+  allocationVersion   AllocationVersion @relation(fields: [allocationVersionId], references: [id], onDelete: Cascade)
+  studentId           String            @db.Uuid
+  student             Student           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  sectionId           String            @db.Uuid
+  section             Section           @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  classroomId         String            @db.Uuid
+  classroom           Classroom         @relation(fields: [classroomId], references: [id], onDelete: Restrict)
+  seatId              String            @db.Uuid
+  seat                ClassroomSeat     @relation(fields: [seatId], references: [id], onDelete: Restrict)
+  row                 Int
+  bench               Int
+  chair               Int
+  seatCode            String
+  questionPaperSet    QuestionPaperSet
+  createdAt           DateTime          @default(now())
+
+  @@unique([examinationId, allocationVersionId, studentId])
+  @@unique([examinationId, allocationVersionId, seatId])
+  @@index([examinationId, classroomId])
+  @@index([studentId, examinationId])
+}
+
+// ==========================================
+// 6. SCHEDULER, JOBS, AUDIT & SETTINGS
+// ==========================================
+
+model PublicationJob {
+  id            String      @id @default(uuid()) @db.Uuid
+  examinationId String      @db.Uuid
+  examination   Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  scheduledFor  DateTime    @db.Timestamptz(6)
+  status        JobStatus   @default(PENDING)
+  attempts      Int         @default(0)
+  lastError     String?
+  executedAt    DateTime?   @db.Timestamptz(6)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([status, scheduledFor])
+  @@index([examinationId])
+}
+
+model MappingJob {
+  id               String    @id @default(uuid()) @db.Uuid
+  jobType          String    // e.g. "ROSTER_IMPORT", "STUDENT_IMPORT"
+  status           JobStatus @default(PENDING)
+  totalRecords     Int       @default(0)
+  processedRecords Int       @default(0)
+  errorCount       Int       @default(0)
+  errors           Json?
+  payload          Json?
+  attempts         Int       @default(0)
+  createdById      String    @db.Uuid
+  createdBy        User      @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status, createdAt])
+}
+
+model SchedulerLock {
+  id        String   @id @default(uuid()) @db.Uuid
+  lockKey   String   @unique
+  lockedBy  String
+  lockedAt  DateTime @default(now())
+  expiresAt DateTime
+}
+
+model AuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  actorId        String?  @db.Uuid
+  actor          User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorRole      String
+  action         String
+  entityType     String
+  entityId       String?
+  previousValues Json?
+  newValues      Json?
+  status         String   @default("SUCCESS")
+  requestId      String?
+  ipAddress      String?
+  createdAt      DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+}
+
+model ImportHistory {
+  id           String   @id @default(uuid()) @db.Uuid
+  importType   String
+  fileName     String
+  totalRows    Int
+  insertedRows Int
+  updatedRows  Int
+  skippedRows  Int
+  errorRows    Int
+  errors       Json?
+  importedById String   @db.Uuid
+  importedBy   User     @relation(fields: [importedById], references: [id], onDelete: Restrict)
+  createdAt    DateTime @default(now())
+
+  @@index([importedById, createdAt])
+}
+
+model ApplicationSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+model PdfExtractionCache {
+  id            String   @id @default(uuid()) @db.Uuid
+  fileHash      String   @unique
+  extractedData Json
+  modelUsed     String
+  createdAt     DateTime @default(now())
+}
