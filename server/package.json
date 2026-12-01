@@ -15,7 +15,9 @@
     "prisma:generate": "npx prisma generate",
     "prisma:validate": "npx prisma validate",
     "prisma:migrate": "npx prisma migrate deploy",
-    "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts"
+    "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts",
+    "admin:bootstrap": "tsx src/scripts/bootstrapAdmin.ts",
+    "admin:reset-password": "tsx src/scripts/resetAdminPassword.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.5.0",

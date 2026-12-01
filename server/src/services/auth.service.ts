@@ -155,21 +155,28 @@ export async function loginWithCredentials(
     };
   }
 
+  const cleanIdentifier = identifier.trim();
   const user = await prisma.user.findFirst({
     where: {
       OR: [
-        { email: identifier.toLowerCase() },
-        { username: identifier },
+        { email: { equals: cleanIdentifier, mode: 'insensitive' } },
+        { username: { equals: cleanIdentifier, mode: 'insensitive' } },
+        { facultyId: { equals: cleanIdentifier, mode: 'insensitive' } },
       ],
     },
   });
 
   if (!user || !user.isActive) {
     await recordAuditLog({
-      actorRole: 'ANONYMOUS',
+      actorId: user?.id,
+      actorRole: user?.role ?? 'ANONYMOUS',
       action: 'LOGIN_FAILURE',
       entityType: 'User',
-      newValues: { identifier },
+      entityId: user?.id,
+      newValues: {
+        identifier: cleanIdentifier,
+        reason: !user ? 'USER_NOT_FOUND' : 'ACCOUNT_INACTIVE',
+      },
       status: 'FAILURE',
       requestId: meta.requestId,
       ipAddress: meta.ipAddress,
@@ -185,6 +192,7 @@ export async function loginWithCredentials(
       action: 'LOGIN_FAILURE',
       entityType: 'User',
       entityId: user.id,
+      newValues: { reason: 'INVALID_PASSWORD' },
       status: 'FAILURE',
       requestId: meta.requestId,
       ipAddress: meta.ipAddress,

@@ -2,6 +2,8 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { prisma } from './config/prisma.js';
 import { createApp } from './app.js';
+import { isDevFixtureMode } from './config/devFixtures.js';
+import { ensureAdminBootstrapped } from './services/adminBootstrap.service.js';
 import {
   startPublicationScheduler,
   stopPublicationScheduler,
@@ -20,6 +22,11 @@ const server = app.listen(env.PORT, '0.0.0.0', () => {
   );
   if (env.NODE_ENV !== 'test') {
     startPublicationScheduler();
+    if (!isDevFixtureMode()) {
+      void ensureAdminBootstrapped().catch((err) => {
+        logger.error({ err }, 'Startup administrator bootstrap failed');
+      });
+    }
   }
 });
 
