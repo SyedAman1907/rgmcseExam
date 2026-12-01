@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, Response, NextFunction } from 'express';
+import ExcelJS from 'exceljs';
 import { prisma } from '../config/prisma.js';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth.js';
 import { uploadMiddleware } from '../middleware/upload.js';
@@ -295,6 +296,26 @@ router.delete(
   }
 );
 
+// Download Excel nominal roster template
+router.get('/import/template', authorize('ADMIN', 'FACULTY'), async (_req, res: Response, next: NextFunction) => {
+  try {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Nominal Roster');
+    sheet.addRow(['S.No.', 'Registration Number', 'Student Name']).font = { bold: true };
+    sheet.addRow([1, '24091A0501', 'SAMPLE STUDENT NAME']);
+    sheet.columns = [{ width: 10 }, { width: 24 }, { width: 32 }];
+    const buf = await workbook.xlsx.writeBuffer();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="RGMCET_Nominal_Roster_Template.xlsx"');
+    return res.send(Buffer.from(buf));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Preview Excel/CSV student import
 router.post(
   '/import/preview',
@@ -305,7 +326,14 @@ router.post(
       if (!req.file) {
         throw new AppError(400, 'FILE_REQUIRED', 'Please upload an Excel or CSV file.');
       }
-      const preview = await parseStudentFile(req.file.buffer, req.file.originalname);
+      const rawBody = (req.body || {}) as Record<string, string | undefined>;
+      const parseNum = (v?: string) => (v !== undefined && v !== '' ? Number(v) : undefined);
+      const preview = await parseStudentFile(req.file.buffer, req.file.originalname, {
+        sheetIndex: parseNum(rawBody.sheetIndex),
+        headerRowNumber: parseNum(rawBody.headerRowNumber),
+        regCol: parseNum(rawBody.regCol),
+        nameCol: parseNum(rawBody.nameCol),
+      });
       return sendSuccess(res, preview, 'Import preview generated');
     } catch (err) {
       next(err);
@@ -388,57 +416,107 @@ router.post(
         return sendSuccess(res, { totalRows: rows.length, insertedRows, updatedRows }, 'Student import committed', 201);
       }
 
-      const resolvedCohortId = cohortId!;
-      const summary = await prisma.$transaction(async (tx) => {
-        let insertedRows = 0;
-        let updatedRows = 0;
+      const resolvedCohort =
+        cohortId
+          ? await prisma.academicCohort.findUnique({ where: { id: cohortId } })
+          : await prisma.academicCohort.findFirst({ where: { isActive: true }, orderBy: { createdAt: 'desc' } });
 
-        for (const row of rows) {
-          const regNo = row.registrationNumber.trim().toUpperCase();
-          const fullName = row.fullName.trim();
+      if (!resolvedCohort) {
+        throw new AppError(400, 'COHORT_NOT_FOUND', 'No active academic cohort found.');
+      }
 
-          let student = await tx.student.findUnique({ where: { registrationNumber: regNo } });
-          if (!student) {
-            student = await tx.student.create({
-              data: { registrationNumber: regNo, fullName },
+      const targetMapping = subjectId
+        ? await prisma.facultySubjectMapping.findFirst({
+            where: {
+              subjectId,
+              sectionId,
+              cohortId: resolvedCohort.id,
+              isActive: true,
+            },
+          })
+        : null;
+
+      if (subjectId && !targetMapping) {
+        throw new AppError(
+          400,
+          'MISSING_MAPPING',
+          'No active administrator-assigned faculty mapping found for this subject and section.'
+        );
+      }
+      if (req.user!.role === 'FACULTY' && targetMapping && targetMapping.facultyUserId !== req.user!.sub) {
+        throw new AppError(403, 'FORBIDDEN', 'You can only upload rosters for your own assigned sections.');
+      }
+
+      const summary = await prisma.$transaction(
+        async (tx) => {
+          let insertedRows = 0;
+          let updatedRows = 0;
+
+          for (const row of rows) {
+            const regNo = normalizeRegistrationNumber(row.registrationNumber);
+            const fullName = row.fullName.trim().replace(/\s+/g, ' ');
+
+            let student = await tx.student.findUnique({ where: { registrationNumber: regNo } });
+            if (!student) {
+              student = await tx.student.create({
+                data: { registrationNumber: regNo, fullName },
+              });
+              insertedRows++;
+            } else {
+              // Preserve existing official student name on master record
+              updatedRows++;
+            }
+
+            await tx.studentEnrollment.upsert({
+              where: {
+                studentId_cohortId: {
+                  studentId: student.id,
+                  cohortId: resolvedCohort.id,
+                },
+              },
+              update: { sectionId, group },
+              create: {
+                studentId: student.id,
+                cohortId: resolvedCohort.id,
+                sectionId,
+                group,
+              },
             });
-            insertedRows++;
-          } else {
-            updatedRows++;
+
+            if (targetMapping) {
+              await tx.rosterMembership.upsert({
+                where: {
+                  mappingId_studentId: {
+                    mappingId: targetMapping.id,
+                    studentId: student.id,
+                  },
+                },
+                update: {},
+                create: {
+                  mappingId: targetMapping.id,
+                  studentId: student.id,
+                },
+              });
+            }
           }
 
-          await tx.studentEnrollment.upsert({
-            where: {
-              studentId_cohortId: {
-                studentId: student.id,
-                cohortId: resolvedCohortId,
-              },
-            },
-            update: { sectionId, group },
-            create: {
-              studentId: student.id,
-              cohortId: resolvedCohortId,
-              sectionId,
-              group,
+          await tx.importHistory.create({
+            data: {
+              importType: 'STUDENT_IMPORT',
+              fileName: fileName || 'manual-import.xlsx',
+              totalRows: rows.length,
+              insertedRows,
+              updatedRows,
+              skippedRows: 0,
+              errorRows: 0,
+              importedById: req.user!.sub,
             },
           });
-        }
 
-        await tx.importHistory.create({
-          data: {
-            importType: 'STUDENT_IMPORT',
-            fileName: fileName || 'manual-import.xlsx',
-            totalRows: rows.length,
-            insertedRows,
-            updatedRows,
-            skippedRows: 0,
-            errorRows: 0,
-            importedById: req.user!.sub,
-          },
-        });
-
-        return { totalRows: rows.length, insertedRows, updatedRows };
-      });
+          return { totalRows: rows.length, insertedRows, updatedRows };
+        },
+        { timeout: 60000, maxWait: 10000 }
+      );
 
       await recordAuditLog({
         actorId: req.user!.sub,

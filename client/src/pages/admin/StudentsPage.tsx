@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Upload, Search, Trash2, Edit2, Loader2, Download } from 'lucide-react';
 import { api } from '../../services/api';
 import { Modal } from '../../components/ui/Modal';
+import { RosterUploadModal } from '../../components/RosterUploadModal';
 import { getApiErrorMessage } from '../../utils/download';
 import { DashboardSkeleton } from '../../components/TextShimmer';
 
@@ -36,9 +37,6 @@ export default function StudentsPage() {
   const [formSubjectId, setFormSubjectId] = useState('');
   const [formSectionId, setFormSectionId] = useState('');
   const [formGroup, setFormGroup] = useState<'GROUP_A' | 'GROUP_B'>('GROUP_A');
-
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [previewRows, setPreviewRows] = useState<Array<{ registrationNumber: string; fullName: string }>>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -113,46 +111,6 @@ export default function StudentsPage() {
     }
   }
 
-  async function handlePreviewFile(file: File) {
-    setError('');
-    setUploadFile(file);
-    const form = new FormData();
-    form.append('file', file);
-    try {
-      const res = await api.post('/students/import/preview', form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      setPreviewRows(res.data.data?.validRows ?? res.data.data?.rows ?? []);
-    } catch (err) {
-      setError(getApiErrorMessage(err, 'Unable to parse uploaded file.'));
-    }
-  }
-
-  async function handleCommitUpload() {
-    if (previewRows.length === 0 || !formSectionId) {
-      setError('Select a target section and upload valid student rows first.');
-      return;
-    }
-    setSaving(true);
-    setError('');
-    try {
-      await api.post('/students/import/commit', {
-        rows: previewRows,
-        subjectId: formSubjectId || undefined,
-        sectionId: formSectionId,
-        group: formGroup,
-        fileName: uploadFile?.name,
-      });
-      await qc.invalidateQueries({ queryKey: ['students'] });
-      setUploadModalOpen(false);
-      setPreviewRows([]);
-    } catch (err) {
-      setError(getApiErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   function exportCsv() {
     const headers = ['S.No.', 'Registration Number', 'Student Name', 'Subject', 'Section', 'Group', 'Year and Semester'];
     const lines = [
@@ -198,9 +156,6 @@ export default function StudentsPage() {
           <button
             type="button"
             onClick={() => {
-              setFormSubjectId(subjectFilter || subjects[0]?.id || '');
-              setFormSectionId(sectionFilter || sections[0]?.id || '');
-              setPreviewRows([]);
               setError('');
               setUploadModalOpen(true);
             }}
@@ -480,107 +435,14 @@ export default function StudentsPage() {
         </div>
       </Modal>
 
-      {/* Bulk Roster Upload Modal */}
-      <Modal
+      <RosterUploadModal
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
-        maxWidth="max-w-2xl"
-        title="Upload Nominal Student Roster (Excel / CSV)"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setUploadModalOpen(false)}
-              className="h-9 px-4 rounded-xl border border-[var(--border-color)] text-xs font-medium"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={saving || previewRows.length === 0}
-              onClick={() => void handleCommitUpload()}
-              className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Confirm Import ({previewRows.length} students)
-            </button>
-          </>
-        }
-      >
-        {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-[var(--error)] text-xs">
-            {error}
-          </div>
-        )}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Subject</label>
-            <select
-              value={formSubjectId}
-              onChange={(e) => setFormSubjectId(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
-            >
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.abbreviation})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Section</label>
-            <select
-              value={formSectionId}
-              onChange={(e) => setFormSectionId(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
-            >
-              {sections.map((s) => (
-                <option key={s.id} value={s.id}>
-                  Section {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Group</label>
-            <select
-              value={formGroup}
-              onChange={(e) => setFormGroup(e.target.value as 'GROUP_A' | 'GROUP_B')}
-              className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
-            >
-              <option value="GROUP_A">Group A</option>
-              <option value="GROUP_B">Group B</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-dashed border-[var(--border-color)] p-6 text-center">
-          <input
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handlePreviewFile(file);
-            }}
-            className="text-xs"
-          />
-          <p className="text-xs text-[var(--text-secondary)] mt-2">
-            Accepted formats: .xlsx, .xls, .csv with Registration Number &amp; Student Name columns.
-          </p>
-        </div>
-
-        {previewRows.length > 0 && (
-          <div className="max-h-48 overflow-y-auto rounded-xl border border-[var(--border-color)] p-3 text-xs space-y-1">
-            <div className="font-semibold mb-1">Preview ({previewRows.length} valid records)</div>
-            {previewRows.slice(0, 15).map((r) => (
-              <div key={r.registrationNumber} className="flex justify-between py-0.5 border-b border-[var(--border-color)]/40">
-                <span className="font-mono">{r.registrationNumber}</span>
-                <span>{r.fullName}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </Modal>
+        subjects={subjects}
+        sections={sections}
+        initialSubjectId={subjectFilter}
+        initialSectionId={sectionFilter}
+      />
     </div>
   );
 }
