@@ -100,6 +100,8 @@ export function RosterUploadModal({
 
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
   const [showMapping, setShowMapping] = useState(false);
+  const [searchPreview, setSearchPreview] = useState('');
+  const [previewPage, setPreviewPage] = useState(1);
   const [sheetIndex, setSheetIndex] = useState(0);
   const [headerRowNumber, setHeaderRowNumber] = useState(1);
   const [regCol, setRegCol] = useState<string>('');
@@ -370,7 +372,7 @@ export function RosterUploadModal({
 
       {preview && !parsing && (
         <div className="space-y-4">
-          {/* Manual Mapping Toggle / Banner */}
+          {/* Automatic Extraction Status (Manual mapping only shown when genuinely ambiguous) */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/50 px-3.5 py-2.5 text-xs">
             <div className="flex items-center gap-2">
               {preview.needsManualMapping ? (
@@ -381,16 +383,20 @@ export function RosterUploadModal({
               <span>
                 {preview.needsManualMapping
                   ? preview.message
-                  : `Detected Header Row #${preview.detectedHeaderRow} • Reg Col #${preview.detectedRegCol} • Name Col #${preview.detectedNameCol}`}
+                  : `Automatically extracted ${preview.counts.valid} students${
+                      preview.detectedHeaderRow > 0 ? ` (Header Row #${preview.detectedHeaderRow})` : ' (Headerless from Row 1)'
+                    }`}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowMapping((s) => !s)}
-              className="px-2.5 py-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] font-medium inline-flex items-center gap-1"
-            >
-              <SlidersHorizontal className="w-3 h-3" /> {showMapping ? 'Hide Mapping' : 'Adjust Column Mapping'}
-            </button>
+            {preview.needsManualMapping && (
+              <button
+                type="button"
+                onClick={() => setShowMapping((s) => !s)}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] font-medium inline-flex items-center gap-1"
+              >
+                <SlidersHorizontal className="w-3 h-3" /> {showMapping ? 'Hide Mapping' : 'Select Columns'}
+              </button>
+            )}
           </div>
 
           {showMapping && file && (
@@ -556,47 +562,108 @@ export function RosterUploadModal({
             </div>
           )}
 
-          {/* Valid Rows Preview Table */}
-          {preview.validRows.length > 0 && (
-            <div className="max-h-56 overflow-y-auto rounded-xl border border-[var(--border-color)]">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 bg-[var(--bg-secondary)] border-b border-[var(--border-color)]">
-                  <tr className="text-[var(--text-secondary)]">
-                    <th className="py-2 px-2.5">S.No.</th>
-                    <th className="py-2 px-2.5">Reg. No.</th>
-                    <th className="py-2 px-2.5">Student Name</th>
-                    <th className="py-2 px-2.5">Target</th>
-                    <th className="py-2 px-2.5">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.validRows.map((r, idx) => (
-                    <tr key={`${r.registrationNumber}-${idx}`} className="border-b border-[var(--border-color)]/50">
-                      <td className="py-1.5 px-2.5">{idx + 1}</td>
-                      <td className="py-1.5 px-2.5 font-mono font-semibold">{r.registrationNumber}</td>
-                      <td className="py-1.5 px-2.5">{r.fullName}</td>
-                      <td className="py-1.5 px-2.5 text-[var(--text-secondary)]">
-                        {subjectLabel} • {sectionLabel}
-                      </td>
-                      <td className="py-1.5 px-2.5">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            r.status === 'NEW'
-                              ? 'bg-emerald-500/10 text-emerald-600'
-                              : r.status === 'CONFLICT'
-                                ? 'bg-amber-500/15 text-amber-600'
-                                : 'bg-[var(--selected-bg)] text-[var(--accent-primary)]'
-                          }`}
+          {/* Valid Rows Preview Table with Search & Pagination (does not limit imported rows) */}
+          {preview.validRows.length > 0 && (() => {
+            const q = searchPreview.trim().toLowerCase();
+            const filtered = q
+              ? preview.validRows.filter(
+                  (r) =>
+                    r.registrationNumber.toLowerCase().includes(q) ||
+                    r.fullName.toLowerCase().includes(q)
+                )
+              : preview.validRows;
+            const pageSize = 50;
+            const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+            const safePage = Math.min(previewPage, totalPages);
+            const slice = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+            return (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <input
+                    type="text"
+                    value={searchPreview}
+                    onChange={(e) => {
+                      setSearchPreview(e.target.value);
+                      setPreviewPage(1);
+                    }}
+                    placeholder="Search extracted students..."
+                    className="h-8 px-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] w-56"
+                  />
+                  <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                    <span>
+                      Showing {slice.length} of {filtered.length}
+                    </span>
+                    {totalPages > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={safePage <= 1}
+                          onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                          className="px-2 py-0.5 rounded border border-[var(--border-color)] disabled:opacity-40"
                         >
-                          {r.status}
+                          Prev
+                        </button>
+                        <span>
+                          {safePage}/{totalPages}
                         </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                        <button
+                          type="button"
+                          disabled={safePage >= totalPages}
+                          onClick={() => setPreviewPage((p) => Math.min(totalPages, p + 1))}
+                          className="px-2 py-0.5 rounded border border-[var(--border-color)] disabled:opacity-40"
+                        >
+                          Next
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-56 overflow-y-auto rounded-xl border border-[var(--border-color)]">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-[var(--bg-secondary)] border-b border-[var(--border-color)]">
+                      <tr className="text-[var(--text-secondary)]">
+                        <th className="py-2 px-2.5">S.No.</th>
+                        <th className="py-2 px-2.5">Reg. No.</th>
+                        <th className="py-2 px-2.5">Student Name</th>
+                        <th className="py-2 px-2.5">Subject</th>
+                        <th className="py-2 px-2.5">Section</th>
+                        <th className="py-2 px-2.5">Group</th>
+                        <th className="py-2 px-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {slice.map((r, idx) => (
+                        <tr key={`${r.registrationNumber}-${idx}`} className="border-b border-[var(--border-color)]/50">
+                          <td className="py-1.5 px-2.5">{(safePage - 1) * pageSize + idx + 1}</td>
+                          <td className="py-1.5 px-2.5 font-mono font-semibold">{r.registrationNumber}</td>
+                          <td className="py-1.5 px-2.5">{r.fullName}</td>
+                          <td className="py-1.5 px-2.5 text-[var(--text-secondary)]">{subjectLabel}</td>
+                          <td className="py-1.5 px-2.5 text-[var(--text-secondary)]">{sectionLabel}</td>
+                          <td className="py-1.5 px-2.5 text-[var(--text-secondary)]">
+                            {group === 'GROUP_A' ? 'Group A' : 'Group B'}
+                          </td>
+                          <td className="py-1.5 px-2.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                r.status === 'NEW'
+                                  ? 'bg-emerald-500/10 text-emerald-600'
+                                  : r.status === 'CONFLICT'
+                                    ? 'bg-amber-500/15 text-amber-600'
+                                    : 'bg-[var(--selected-bg)] text-[var(--accent-primary)]'
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </Modal>
