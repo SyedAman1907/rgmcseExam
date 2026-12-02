@@ -65,8 +65,9 @@ const EXAM_TYPES = [
   { value: 'UNIT_5', label: 'Unit 5' },
   { value: 'MID_1', label: 'Mid 1' },
   { value: 'MID_2', label: 'Mid 2' },
-  { value: 'INTERNAL', label: 'Internal' },
-  { value: 'OTHER', label: 'Other' },
+  { value: 'MID_3', label: 'Mid 3' },
+  { value: 'MID_4', label: 'Mid 4' },
+  { value: 'MID_5', label: 'Mid 5' },
 ];
 
 function computeDefaultTimes(session: 'AM' | 'PM') {
@@ -374,7 +375,7 @@ export function ExaminationModal({
             type="button"
             disabled={loading}
             onClick={() => void handleSubmit(true)}
-            className="h-10 px-5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center gap-2 transition disabled:opacity-70"
+            className="w-full sm:w-auto min-h-[44px] sm:h-10 px-5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center justify-center gap-2 transition disabled:opacity-70"
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             Save &amp; Generate Seating
@@ -418,7 +419,7 @@ export function ExaminationModal({
           >
             {filteredCohorts.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.studentYear.replace('_YEAR', ' Year')} • {c.semester.replace('_SEMESTER', ' Sem')} ({c.regulation})
+                {c.studentYear.replace('_YEAR', ' Year')} • {c.semester.replace('_SEMESTER', ' Sem')}{c.regulation ? ` (${c.regulation})` : ''}
               </option>
             ))}
           </select>

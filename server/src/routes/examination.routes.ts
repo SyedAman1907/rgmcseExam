@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, Response, NextFunction } from 'express';
+import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth.js';
 import { sendSuccess } from '../utils/apiResponse.js';
@@ -506,8 +507,26 @@ router.post(
         return sendSuccess(res, exam, 'Examination saved successfully', 201);
       }
 
+      const createExamSchema = z.object({
+        cohortId: z.string().uuid('Valid academic cohort is required'),
+        subjectId: z.string().uuid('Valid subject is required'),
+        examType: z.enum(['UNIT_1', 'UNIT_2', 'UNIT_3', 'UNIT_4', 'UNIT_5', 'MID_1', 'MID_2', 'MID_3', 'MID_4', 'MID_5']),
+        customExamType: z.string().optional(),
+        examDate: z.string().min(4, 'Examination date is required'),
+        session: z.enum(['AM', 'PM']),
+        startTime: z.string().min(4, 'Start time is required'),
+        endTime: z.string().min(4, 'End time is required'),
+        publicationTime: z.string().optional(),
+        sectionIds: z.array(z.string().uuid()).min(1, 'At least one section is required'),
+        classroomIds: z.array(z.string().uuid()).min(1, 'At least one classroom is required'),
+        instructions: z.string().optional(),
+        generateSeating: z.boolean().optional(),
+        isTestRecord: z.boolean().optional(),
+      });
+      const parsedBody = createExamSchema.parse(req.body);
+
       const exam = await createExamination({
-        ...req.body,
+        ...parsedBody,
         createdById: req.user!.sub,
         createdByRole: req.user!.role,
       });

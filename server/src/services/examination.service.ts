@@ -308,7 +308,7 @@ export async function createExamination(input: CreateExaminationInput) {
 
       if (mappings.length !== input.sectionIds.length) {
         throw new AppError(
-          400,
+          422,
           'MISSING_MAPPING',
           'One or more selected sections do not have an active faculty-subject mapping.'
         );
@@ -334,9 +334,29 @@ export async function createExamination(input: CreateExaminationInput) {
 
       if (activeStudentIds.size === 0) {
         throw new AppError(
-          400,
+          422,
           'EMPTY_ROSTER',
           'Cannot create an examination with zero mapped students. Please upload the permanent roster first.'
+        );
+      }
+
+      // Idempotency guard against duplicate submissions
+      const duplicateExam = await tx.examination.findFirst({
+        where: {
+          cohortId: input.cohortId,
+          subjectId: input.subjectId,
+          examType: input.examType,
+          startTime: start,
+          status: { notIn: ['CANCELLED', 'REJECTED'] },
+          sections: { some: { sectionId: { in: input.sectionIds } } },
+        },
+        select: { id: true, title: true },
+      });
+      if (duplicateExam) {
+        throw new AppError(
+          409,
+          'DUPLICATE_EXAMINATION',
+          `An active examination "${duplicateExam.title}" already exists for this subject, unit, section, and start time.`
         );
       }
 
@@ -364,6 +384,9 @@ export async function createExamination(input: CreateExaminationInput) {
             status: 'ACTIVE',
             startTime: { lt: end },
             endTime: { gt: start },
+            examination: {
+              status: { notIn: ['CANCELLED', 'REJECTED'] },
+            },
           },
           include: {
             classroom: { select: { roomNumber: true } },
