@@ -23,7 +23,7 @@ import { api } from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
 import { downloadAuthenticatedFile, formatIstDateTime, getApiErrorMessage } from '../../utils/download';
 import { DashboardSkeleton, TextShimmer } from '../../components/TextShimmer';
-import { Classroom2DMap } from '../../components/Classroom2DMap';
+import { Classroom2DMap, VisualSeatAllocation } from '../../components/Classroom2DMap';
 import { Modal } from '../../components/ui/Modal';
 
 interface VerificationReport {
@@ -145,6 +145,14 @@ export default function ExaminationDetailPage() {
   const [tab, setTab] = useState<DetailTab>('SEATING');
   const [search, setSearch] = useState('');
   const [roomFilter, setRoomFilter] = useState('');
+  const [sectionFilter, setSectionFilter] = useState('');
+  const [setFilter, setSetFilter] = useState<'ALL' | 'SET_A' | 'SET_B' | 'SET_C'>('ALL');
+  const [showSets, setShowSets] = useState(true);
+  const [showChairNumbers, setShowChairNumbers] = useState(false);
+  const [selectedSeatInfo, setSelectedSeatInfo] = useState<{
+    alloc: VisualSeatAllocation | null;
+    seatCode: string;
+  } | null>(null);
   const [selected3DStudentId, setSelected3DStudentId] = useState('');
   const [attendanceDraft, setAttendanceDraft] = useState<Record<string, 'PRESENT' | 'ABSENT' | 'NOT_MARKED'>>({});
   const [busyAction, setBusyAction] = useState('');
@@ -193,9 +201,49 @@ export default function ExaminationDetailPage() {
           a.registrationNumber.toLowerCase().includes(q) ||
           a.studentName.toLowerCase().includes(q);
         const matchRoom = !roomFilter || a.roomNumber === roomFilter;
-        return matchSearch && matchRoom;
+        const matchSection = !sectionFilter || a.sectionName === sectionFilter;
+        return matchSearch && matchRoom && matchSection;
       });
-  }, [exam, search, roomFilter]);
+  }, [exam, search, roomFilter, sectionFilter]);
+
+  const activeRoomNumber = roomFilter || exam?.roomNumbers?.[0] || '';
+  const visualRoomAllocations = useMemo<VisualSeatAllocation[]>(() => {
+    if (!exam?.allocations) return [];
+    return exam.allocations
+      .filter((a) => (!activeRoomNumber || a.roomNumber === activeRoomNumber) && (!sectionFilter || a.sectionName === sectionFilter))
+      .map((a) => ({
+        id: a.id,
+        registrationNumber: a.registrationNumber,
+        studentName: a.studentName,
+        sectionName: a.sectionName,
+        roomNumber: a.roomNumber,
+        row: a.row,
+        bench: a.bench,
+        chair: a.chair,
+        seatCode: a.seatCode,
+        questionPaperSet: a.questionPaperSet,
+      }));
+  }, [exam, activeRoomNumber, sectionFilter]);
+
+  const visualConflictSeatCodes = useMemo(() => {
+    const byCoord = new Map(
+      visualRoomAllocations.map((a) => [`${a.row}:${a.bench}:${a.chair}`, a])
+    );
+    const bad = new Set<string>();
+    for (const a of visualRoomAllocations) {
+      const right = byCoord.get(`${a.row}:${a.bench}:${a.chair + 1}`);
+      if (right && right.questionPaperSet === a.questionPaperSet) {
+        bad.add(a.seatCode);
+        bad.add(right.seatCode);
+      }
+      const behind = byCoord.get(`${a.row + 1}:${a.bench}:${a.chair}`);
+      if (behind && behind.questionPaperSet === a.questionPaperSet) {
+        bad.add(a.seatCode);
+        bad.add(behind.seatCode);
+      }
+    }
+    return [...bad];
+  }, [visualRoomAllocations]);
 
   async function runAction(label: string, fn: () => Promise<void>) {
     setError('');
@@ -584,6 +632,13 @@ export default function ExaminationDetailPage() {
                   targetChair={target3DAlloc.chair}
                   seatCode={target3DAlloc.seatCode}
                   questionPaperSet={target3DAlloc.questionPaperSet}
+                  mode="STAFF"
+                  allocations={visualRoomAllocations}
+                  conflictSeatCodes={visualConflictSeatCodes}
+                  setFilter={setFilter}
+                  showSets={showSets}
+                  searchQuery={search}
+                  onSelectSeat={(alloc, code) => setSelectedSeatInfo({ alloc, seatCode: code })}
                 />
               </Suspense>
             </>
@@ -651,6 +706,52 @@ export default function ExaminationDetailPage() {
                   <option key={r} value={r}>Room {r}</option>
                 ))}
               </select>
+              <select
+                value={sectionFilter}
+                onChange={(e) => setSectionFilter(e.target.value)}
+                className="h-9 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+              >
+                <option value="">All Sections</option>
+                {exam.sectionNames?.map((s) => (
+                  <option key={s} value={s}>Section {s}</option>
+                ))}
+              </select>
+              {tab === 'SEATING' && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(['ALL', 'SET_A', 'SET_B', 'SET_C'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setSetFilter(f)}
+                      className={`h-8 px-2.5 rounded-lg border font-semibold ${
+                        setFilter === f
+                          ? 'bg-[#007AFF] text-white border-[#007AFF]'
+                          : 'border-[var(--border-color)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {f === 'ALL' ? 'All Sets' : f.replace('SET_', 'Set ')}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setShowSets((v) => !v)}
+                    className={`h-8 px-2.5 rounded-lg border font-medium ${
+                      showSets ? 'border-[#007AFF] text-[#007AFF]' : 'border-[var(--border-color)]'
+                    }`}
+                  >
+                    Show Sets
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowChairNumbers((v) => !v)}
+                    className={`h-8 px-2.5 rounded-lg border font-medium ${
+                      showChairNumbers ? 'border-[#007AFF] text-[#007AFF]' : 'border-[var(--border-color)]'
+                    }`}
+                  >
+                    Chair #
+                  </button>
+                </div>
+              )}
             </div>
 
             {tab === 'ATTENDANCE' && (
@@ -676,15 +777,62 @@ export default function ExaminationDetailPage() {
           </div>
 
           {tab === 'SEATING' && target3DAlloc && (
-            <Classroom2DMap
-              rows={target3DRoom.rows}
-              benchesPerRow={target3DRoom.benchesPerRow}
-              chairsPerBench={target3DRoom.chairsPerBench}
-              targetRow={target3DAlloc.row}
-              targetBench={target3DAlloc.bench}
-              targetChair={target3DAlloc.chair}
-              seatCode={target3DAlloc.seatCode}
-            />
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-[#007AFF]" /> Set A ({visualRoomAllocations.filter((a) => a.questionPaperSet === 'SET_A').length})</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-[#16853D]" /> Set B ({visualRoomAllocations.filter((a) => a.questionPaperSet === 'SET_B').length})</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-[#8052CC]" /> Set C ({visualRoomAllocations.filter((a) => a.questionPaperSet === 'SET_C').length})</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-slate-400/40 border border-slate-400" /> Empty</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-slate-700" /> Disabled</span>
+                <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded border-2 border-red-600" /> Conflict ({visualConflictSeatCodes.length})</span>
+              </div>
+
+              <Classroom2DMap
+                rows={target3DRoom.rows}
+                benchesPerRow={target3DRoom.benchesPerRow}
+                chairsPerBench={target3DRoom.chairsPerBench}
+                targetRow={target3DAlloc.row}
+                targetBench={target3DAlloc.bench}
+                targetChair={target3DAlloc.chair}
+                seatCode={target3DAlloc.seatCode}
+                mode="STAFF"
+                allocations={visualRoomAllocations}
+                conflictSeatCodes={visualConflictSeatCodes}
+                setFilter={setFilter}
+                showSets={showSets}
+                showChairNumbers={showChairNumbers}
+                searchQuery={search}
+                selectedSeatCode={selectedSeatInfo?.seatCode}
+                onSelectSeat={(alloc, code) => setSelectedSeatInfo({ alloc, seatCode: code })}
+              />
+
+              {selectedSeatInfo && (
+                <div className="p-3.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 text-xs flex flex-wrap items-center justify-between gap-2">
+                  {selectedSeatInfo.alloc ? (
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        {selectedSeatInfo.alloc.studentName} ({selectedSeatInfo.alloc.registrationNumber})
+                      </div>
+                      <div className="text-[var(--text-secondary)]">
+                        {exam.subjectName} · Section {selectedSeatInfo.alloc.sectionName} · Room {selectedSeatInfo.alloc.roomNumber} · Row {selectedSeatInfo.alloc.row}, Bench {selectedSeatInfo.alloc.bench}, Chair {selectedSeatInfo.alloc.chair} ·{' '}
+                        <strong>{selectedSeatInfo.alloc.questionPaperSet.replace('SET_', 'Set ')}</strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[var(--text-secondary)]">
+                      Seat {selectedSeatInfo.seatCode} is currently unoccupied or disabled.
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSeatInfo(null)}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--border-color)]"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {tab === 'ATTENDANCE' && attendanceSections.length > 0 && (

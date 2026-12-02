@@ -13,7 +13,15 @@ import {
   Compass,
 } from 'lucide-react';
 
+import type { VisualSeatAllocation } from './Classroom2DMap';
+
 type ViewMode = 'OVERVIEW' | 'FIND_SEAT';
+
+const SET_COLORS_3D: Record<'SET_A' | 'SET_B' | 'SET_C', string> = {
+  SET_A: '#007AFF',
+  SET_B: '#16853D',
+  SET_C: '#8052CC',
+};
 
 interface Classroom3DSceneProps {
   rows: number;
@@ -24,6 +32,14 @@ interface Classroom3DSceneProps {
   targetChair: number;
   seatCode: string;
   questionPaperSet?: string;
+  mode?: 'STUDENT' | 'STAFF';
+  allocations?: VisualSeatAllocation[];
+  disabledSeatCodes?: string[];
+  conflictSeatCodes?: string[];
+  setFilter?: 'ALL' | 'SET_A' | 'SET_B' | 'SET_C';
+  showSets?: boolean;
+  searchQuery?: string;
+  onSelectSeat?: (alloc: VisualSeatAllocation | null, seatCode: string) => void;
 }
 
 function CameraController({
@@ -102,9 +118,17 @@ export default function Classroom3DScene({
   targetChair,
   seatCode,
   questionPaperSet = 'SET_A',
+  mode = 'STUDENT',
+  allocations = [],
+  disabledSeatCodes = [],
+  conflictSeatCodes = [],
+  setFilter = 'ALL',
+  showSets = true,
+  searchQuery = '',
+  onSelectSeat,
 }: Classroom3DSceneProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>('FIND_SEAT');
-  const [playing, setPlaying] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>(mode === 'STAFF' ? 'OVERVIEW' : 'FIND_SEAT');
+  const [playing, setPlaying] = useState(mode !== 'STAFF');
   const [completed, setCompleted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [animKey, setAnimKey] = useState(0);
@@ -382,8 +406,96 @@ export default function Classroom3DScene({
 
                   {Array.from({ length: chairsPerBench }, (_, cIdx) => {
                     const c = cIdx + 1;
-                    const isTarget = r === targetRow && b === targetBench && c === targetChair;
+                    const code = `R${r}-B${b}-C${c}`;
                     const pos = getChairPos(r, b, c);
+
+                    if (mode === 'STAFF') {
+                      const alloc = allocations.find(
+                        (a) => a.row === r && a.bench === b && a.chair === c
+                      );
+                      const isDisabled = disabledSeatCodes.includes(code);
+                      const isConflict = conflictSeatCodes.includes(code);
+                      const q = searchQuery.trim().toLowerCase();
+                      const isSearchMatch = Boolean(
+                        q &&
+                          alloc &&
+                          (alloc.registrationNumber.toLowerCase().includes(q) ||
+                            alloc.studentName.toLowerCase().includes(q))
+                      );
+                      const dimmed =
+                        Boolean(alloc) && setFilter !== 'ALL' && alloc!.questionPaperSet !== setFilter;
+
+                      const chairColor = isConflict
+                        ? '#DC2626'
+                        : isDisabled
+                          ? '#1E293B'
+                          : alloc
+                            ? SET_COLORS_3D[alloc.questionPaperSet]
+                            : '#475569';
+                      const emissive = isConflict
+                        ? '#DC2626'
+                        : isSearchMatch
+                          ? '#FFFFFF'
+                          : alloc && !dimmed
+                            ? SET_COLORS_3D[alloc.questionPaperSet]
+                            : '#000000';
+                      const emissiveIntensity = isConflict || isSearchMatch ? 0.6 : alloc && !dimmed ? 0.25 : 0;
+
+                      return (
+                        <group
+                          key={`${r}-${b}-${c}`}
+                          position={[pos[0], 0, pos[2]]}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectSeat?.(alloc ?? null, code);
+                          }}
+                        >
+                          <mesh position={[0, 0.38, 0]} geometry={sharedGeos.seatPan}>
+                            <meshStandardMaterial
+                              color={chairColor}
+                              emissive={emissive}
+                              emissiveIntensity={emissiveIntensity}
+                              transparent={dimmed}
+                              opacity={dimmed ? 0.25 : 1}
+                            />
+                          </mesh>
+                          <mesh position={[0, 0.6, 0.19]} geometry={sharedGeos.backrest}>
+                            <meshStandardMaterial
+                              color={chairColor}
+                              emissive={emissive}
+                              emissiveIntensity={emissiveIntensity}
+                              transparent={dimmed}
+                              opacity={dimmed ? 0.25 : 1}
+                            />
+                          </mesh>
+                          <mesh position={[-0.17, 0.19, -0.17]} geometry={sharedGeos.leg}>
+                            <meshStandardMaterial color="#475569" />
+                          </mesh>
+                          <mesh position={[0.17, 0.19, -0.17]} geometry={sharedGeos.leg}>
+                            <meshStandardMaterial color="#475569" />
+                          </mesh>
+                          <mesh position={[-0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
+                            <meshStandardMaterial color="#475569" />
+                          </mesh>
+                          <mesh position={[0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
+                            <meshStandardMaterial color="#475569" />
+                          </mesh>
+                          {alloc && showSets && !dimmed && (
+                            <Text
+                              position={[0, 0.96, 0]}
+                              fontSize={0.22}
+                              color="#FFFFFF"
+                              anchorX="center"
+                              anchorY="middle"
+                            >
+                              {alloc.questionPaperSet.replace('SET_', '')}
+                            </Text>
+                          )}
+                        </group>
+                      );
+                    }
+
+                    const isTarget = r === targetRow && b === targetBench && c === targetChair;
                     const chairColor = isTarget ? '#007AFF' : '#25354D';
                     const emissive = isTarget ? '#007AFF' : '#000000';
                     const emissiveIntensity = isTarget ? 0.55 : 0;
@@ -425,15 +537,17 @@ export default function Classroom3DScene({
             })
           )}
 
-          <Text
-            position={[targetPos[0], 1.25, targetPos[2]]}
-            fontSize={0.3}
-            color="#FFFFFF"
-            anchorX="center"
-            anchorY="middle"
-          >
-            {`${seatCode} • ${questionPaperSet.replace('SET_', 'Set ')}`}
-          </Text>
+          {mode === 'STUDENT' && (
+            <Text
+              position={[targetPos[0], 1.25, targetPos[2]]}
+              fontSize={0.3}
+              color="#FFFFFF"
+              anchorX="center"
+              anchorY="middle"
+            >
+              {`${seatCode} • ${questionPaperSet.replace('SET_', 'Set ')}`}
+            </Text>
+          )}
         </Canvas>
       </div>
       {completed && viewMode === 'FIND_SEAT' && (

@@ -1,6 +1,25 @@
 import { useRef, useState } from 'react';
 import { ZoomIn, ZoomOut, Maximize2, Minimize2, RotateCcw, Crosshair } from 'lucide-react';
 
+export interface VisualSeatAllocation {
+  id: string;
+  registrationNumber: string;
+  studentName: string;
+  sectionName: string;
+  roomNumber: string;
+  row: number;
+  bench: number;
+  chair: number;
+  seatCode: string;
+  questionPaperSet: 'SET_A' | 'SET_B' | 'SET_C';
+}
+
+const SET_COLORS: Record<'SET_A' | 'SET_B' | 'SET_C', string> = {
+  SET_A: '#007AFF',
+  SET_B: '#16853D',
+  SET_C: '#8052CC',
+};
+
 interface Classroom2DMapProps {
   rows: number;
   benchesPerRow: number;
@@ -10,6 +29,16 @@ interface Classroom2DMapProps {
   targetChair: number;
   seatCode: string;
   questionPaperSet?: string;
+  mode?: 'STUDENT' | 'STAFF';
+  allocations?: VisualSeatAllocation[];
+  disabledSeatCodes?: string[];
+  conflictSeatCodes?: string[];
+  setFilter?: 'ALL' | 'SET_A' | 'SET_B' | 'SET_C';
+  showSets?: boolean;
+  showChairNumbers?: boolean;
+  searchQuery?: string;
+  selectedSeatCode?: string;
+  onSelectSeat?: (alloc: VisualSeatAllocation | null, seatCode: string) => void;
 }
 
 export function Classroom2DMap({
@@ -21,6 +50,16 @@ export function Classroom2DMap({
   targetChair,
   seatCode,
   questionPaperSet,
+  mode = 'STUDENT',
+  allocations = [],
+  disabledSeatCodes = [],
+  conflictSeatCodes = [],
+  setFilter = 'ALL',
+  showSets = true,
+  showChairNumbers = false,
+  searchQuery = '',
+  selectedSeatCode,
+  onSelectSeat,
 }: Classroom2DMapProps) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -219,6 +258,83 @@ export function Classroom2DMap({
                         const c = cIdx + 1;
                         const cx = bx + benchPadX + cIdx * (chairSize + chairGap) + chairSize / 2;
                         const cy = y + benchH / 2 + 1;
+                        const code = `R${r}-B${b}-C${c}`;
+
+                        if (mode === 'STAFF') {
+                          const alloc = allocations.find(
+                            (a) => a.row === r && a.bench === b && a.chair === c
+                          );
+                          const isDisabled = disabledSeatCodes.includes(code);
+                          const isConflict = conflictSeatCodes.includes(code);
+                          const isSelected = selectedSeatCode === code;
+                          const q = searchQuery.trim().toLowerCase();
+                          const isSearchMatch = Boolean(
+                            q &&
+                              alloc &&
+                              (alloc.registrationNumber.toLowerCase().includes(q) ||
+                                alloc.studentName.toLowerCase().includes(q))
+                          );
+                          const dimmedByFilter =
+                            Boolean(alloc) && setFilter !== 'ALL' && alloc!.questionPaperSet !== setFilter;
+
+                          let fill = 'rgba(148,163,184,0.28)';
+                          let stroke = 'rgba(100,116,139,0.45)';
+                          let textFill = 'currentColor';
+                          let label = showChairNumbers ? String(c) : '';
+
+                          if (isDisabled) {
+                            fill = '#334155';
+                            stroke = '#1E293B';
+                            textFill = '#CBD5E1';
+                            label = '×';
+                          } else if (alloc) {
+                            fill = SET_COLORS[alloc.questionPaperSet];
+                            stroke = isConflict ? '#DC2626' : isSelected || isSearchMatch ? '#FFFFFF' : 'rgba(255,255,255,0.4)';
+                            textFill = '#FFFFFF';
+                            const setLetter = alloc.questionPaperSet.replace('SET_', '');
+                            label = showSets ? (showChairNumbers ? `${setLetter}${c}` : setLetter) : String(c);
+                          }
+
+                          return (
+                            <g
+                              key={`chair-${r}-${b}-${c}`}
+                              onClick={() => onSelectSeat?.(alloc ?? null, code)}
+                              style={{ cursor: 'pointer', opacity: dimmedByFilter ? 0.25 : 1 }}
+                            >
+                              {(isSelected || isSearchMatch || isConflict) && (
+                                <circle
+                                  cx={cx}
+                                  cy={cy}
+                                  r={chairSize / 2 + 3.5}
+                                  fill="none"
+                                  stroke={isConflict ? '#DC2626' : '#FFFFFF'}
+                                  strokeWidth={2}
+                                />
+                              )}
+                              <rect
+                                x={cx - chairSize / 2}
+                                y={cy - chairSize / 2}
+                                width={chairSize}
+                                height={chairSize}
+                                rx={6}
+                                fill={fill}
+                                stroke={stroke}
+                                strokeWidth={isConflict ? 2.2 : 1.2}
+                              />
+                              <text
+                                x={cx}
+                                y={cy + 3.5}
+                                textAnchor="middle"
+                                fontSize={label.length > 1 ? 8.5 : 10}
+                                fontWeight={700}
+                                fill={textFill}
+                              >
+                                {label}
+                              </text>
+                            </g>
+                          );
+                        }
+
                         const isTargetSeat = isTargetBench && c === targetChair;
 
                         return (
