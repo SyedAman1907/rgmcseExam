@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ZoomIn, ZoomOut, Maximize2, Minimize2, RotateCcw, Crosshair } from 'lucide-react';
 
 export interface VisualSeatAllocation {
@@ -65,6 +65,7 @@ export function Classroom2DMap({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [fullscreen, setFullscreen] = useState(false);
   const draggingRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
 
   const chairSize = 24;
   const chairGap = 6;
@@ -84,11 +85,18 @@ export function Classroom2DMap({
   const targetChairY = headerH + (targetRow - 1) * (benchH + rowGap) + benchH / 2 + 2;
 
   function focusSeat() {
-    setZoom(1.65);
+    setZoom(1.55);
     const cx = svgW / 2 - targetChairX;
     const cy = svgH / 2 - targetChairY;
-    setPan({ x: cx * 0.65, y: cy * 0.65 });
+    setPan({ x: cx * 0.55, y: cy * 0.55 });
   }
+
+  useEffect(() => {
+    if (mode === 'STUDENT' && targetRow > 0 && targetBench > 0 && targetChair > 0) {
+      focusSeat();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, targetRow, targetBench, targetChair, rows, benchesPerRow, chairsPerBench]);
 
   function resetView() {
     setZoom(1);
@@ -181,6 +189,26 @@ export function Classroom2DMap({
         }}
         onPointerLeave={() => {
           draggingRef.current = null;
+        }}
+        onTouchStart={(e) => {
+          if (e.touches.length === 2) {
+            draggingRef.current = null;
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            pinchRef.current = { dist: Math.hypot(dx, dy), startZoom: zoom };
+          }
+        }}
+        onTouchMove={(e) => {
+          if (e.touches.length === 2 && pinchRef.current) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const newDist = Math.hypot(dx, dy);
+            const scale = newDist / Math.max(1, pinchRef.current.dist);
+            setZoom(Math.min(2.8, Math.max(0.65, Number((pinchRef.current.startZoom * scale).toFixed(2)))));
+          }
+        }}
+        onTouchEnd={() => {
+          pinchRef.current = null;
         }}
       >
         <svg
@@ -336,9 +364,13 @@ export function Classroom2DMap({
                         }
 
                         const isTargetSeat = isTargetBench && c === targetChair;
+                        const targetLabel =
+                          isTargetSeat && questionPaperSet
+                            ? questionPaperSet.replace('SET_', '')
+                            : String(c);
 
                         return (
-                          <g key={`chair-${r}-${b}-${c}`}>
+                          <g key={`chair-${r}-${b}-${c}`} style={{ opacity: isTargetSeat ? 1 : 0.42 }}>
                             {isTargetSeat && (
                               <circle
                                 cx={cx}
@@ -347,7 +379,7 @@ export function Classroom2DMap({
                                 fill="none"
                                 stroke="#007AFF"
                                 strokeWidth={2}
-                                strokeOpacity={0.5}
+                                strokeOpacity={0.6}
                               />
                             )}
                             <rect
@@ -369,7 +401,7 @@ export function Classroom2DMap({
                               fill={isTargetSeat ? '#FFFFFF' : 'currentColor'}
                               opacity={isTargetSeat ? 1 : 0.75}
                             >
-                              {c}
+                              {targetLabel}
                             </text>
                           </g>
                         );

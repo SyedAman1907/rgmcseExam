@@ -142,7 +142,10 @@ export default function ExaminationDetailPage() {
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
 
-  const [tab, setTab] = useState<DetailTab>('SEATING');
+  const [tab, setTab] = useState<DetailTab>(() => {
+    if (typeof window === 'undefined') return 'SEATING';
+    return window.matchMedia('(min-width: 1024px)').matches ? '3D' : 'SEATING';
+  });
   const [search, setSearch] = useState('');
   const [roomFilter, setRoomFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
@@ -511,8 +514,8 @@ export default function ExaminationDetailPage() {
             [
               { id: 'OVERVIEW', label: 'Overview' },
               { id: 'STUDENTS', label: `Students (${totalAllocated})` },
-              { id: 'SEATING', label: 'Seating Arrangement' },
-              { id: '3D', label: '3D Classroom' },
+              { id: 'SEATING', label: '2D View' },
+              { id: '3D', label: '3D View' },
               { id: 'ATTENDANCE', label: 'Attendance PDF' },
               { id: 'ACTIVITY', label: 'Examination Activity' },
             ] as const

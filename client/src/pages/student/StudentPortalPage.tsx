@@ -27,7 +27,33 @@ class WebGLErrorBoundary extends Component<
 
 export default function StudentPortalPage() {
   const [regInput, setRegInput] = useState('');
-  const [viewMode, setViewMode] = useState<'2D' | '3D'>('3D');
+  const [viewMode, setViewMode] = useState<'2D' | '3D'>(() => {
+    if (typeof window === 'undefined') return '2D';
+    const saved = window.sessionStorage.getItem('examseat_student_view');
+    if (saved === '2D' || saved === '3D') return saved;
+    return window.matchMedia('(min-width: 1024px)').matches ? '3D' : '2D';
+  });
+  const manualViewRef = useRef<boolean>(
+    typeof window !== 'undefined' && Boolean(window.sessionStorage.getItem('examseat_student_view'))
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (!manualViewRef.current) {
+        setViewMode(e.matches ? '3D' : '2D');
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const selectViewMode = (mode: '2D' | '3D') => {
+    manualViewRef.current = true;
+    window.sessionStorage.setItem('examseat_student_view', mode);
+    setViewMode(mode);
+  };
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<any>(null);
@@ -434,25 +460,25 @@ export default function StudentPortalPage() {
               <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1 gap-1">
                 <button
                   type="button"
-                  onClick={() => setViewMode('3D')}
-                  className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
-                    viewMode === '3D'
-                      ? 'bg-[var(--accent-primary)] text-white'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <Box className="w-3.5 h-3.5" /> 3D Experience
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('2D')}
+                  onClick={() => selectViewMode('2D')}
                   className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
                     viewMode === '2D'
                       ? 'bg-[var(--accent-primary)] text-white'
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  <Grid className="w-3.5 h-3.5" /> 2D Layout
+                  <Grid className="w-3.5 h-3.5" /> 2D View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectViewMode('3D')}
+                  className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
+                    viewMode === '3D'
+                      ? 'bg-[var(--accent-primary)] text-white'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Box className="w-3.5 h-3.5" /> 3D View
                 </button>
               </div>
             </div>
