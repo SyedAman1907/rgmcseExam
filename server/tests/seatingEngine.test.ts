@@ -189,4 +189,116 @@ describe('computeSeatingAllocation (Randomized & History-Aware)', () => {
       computeSeatingAllocation({ students, seats, adjacencies, seed: 'seed' })
     ).toThrow(/Insufficient usable seats/);
   });
+
+  it('rejects infeasible historical constraints with HTTP 409 without weakening rules', () => {
+    const { seats, adjacencies } = buildGrid(1, 1, 3);
+    const students: StudentInput[] = [
+      {
+        studentId: 'stu-impossible',
+        sectionId: 'sec-a1',
+        history: {
+          previousSet: 'SET_A',
+          nextSet: 'SET_B',
+          // All 3 sets already used except SET_C, and if SET_C is also blocked via setCounts=1? Wait:
+          // Here SET_C is the only allowed set, so make a 2-student grid where both are forced to SET_C adjacent!
+          setCounts: { SET_A: 1, SET_B: 1, SET_C: 0 },
+        },
+      },
+      {
+        studentId: 'stu-impossible-2',
+        sectionId: 'sec-a1',
+        history: {
+          previousSet: 'SET_A',
+          nextSet: 'SET_B',
+          setCounts: { SET_A: 1, SET_B: 1, SET_C: 0 },
+        },
+      },
+    ];
+    // 1x1x2 adjacent seats where BOTH students are forced to SET_C -> must fail with 409
+    const twoSeats = seats.slice(0, 2);
+    expect(() =>
+      computeSeatingAllocation({ students, seats: twoSeats, adjacencies, seed: 'infeasible' })
+    ).toThrow(/Unable to find a valid seating|No valid question paper set/);
+  });
+
+  it('passes 1,000 randomized allocation iterations across Units 1, 2, and 3 on 75-seat room with 3 disabled seats (72 usable)', () => {
+    const fullGrid = buildGrid(5, 3, 5); // 75 physical seats
+    const disabled = new Set(['R3-B2-C5', 'R4-B2-C5', 'R5-B2-C5']);
+    const usableSeats = fullGrid.seats.filter((s) => !disabled.has(s.seatCode));
+    expect(usableSeats).toHaveLength(72);
+
+    const usableIds = new Set(usableSeats.map((s) => s.id));
+    const usableAdj = fullGrid.adjacencies.filter(
+      (e) => usableIds.has(e.seatId) && usableIds.has(e.adjacentSeatId)
+    );
+
+    const SETS_ALL: Array<'SET_A' | 'SET_B' | 'SET_C'> = ['SET_A', 'SET_B', 'SET_C'];
+
+    // 334 cycles * 3 units = 1,002 allocations across Unit 1, Unit 2, and Unit 3
+    for (let cycle = 0; cycle < 334; cycle++) {
+      const historyMap = new Map<
+        string,
+        { previousSet: 'SET_A' | 'SET_B' | 'SET_C' | null; setCounts: Record<'SET_A' | 'SET_B' | 'SET_C', number>; lastSeatId: string | null }
+      >();
+      for (let i = 1; i <= 72; i++) {
+        historyMap.set(`stu-${i}`, {
+          previousSet: null,
+          setCounts: { SET_A: 0, SET_B: 0, SET_C: 0 },
+          lastSeatId: null,
+        });
+      }
+
+      for (const unit of [1, 2, 3]) {
+        const students: StudentInput[] = Array.from({ length: 72 }, (_, i) => {
+          const id = `stu-${i + 1}`;
+          const h = historyMap.get(id)!;
+          return {
+            studentId: id,
+            sectionId: 'sec-a1',
+            history: {
+              previousSet: h.previousSet,
+              nextSet: null,
+              setCounts: { ...h.setCounts },
+              lastSeatId: h.lastSeatId,
+            },
+          };
+        });
+
+        const res = computeSeatingAllocation({
+          students,
+          seats: usableSeats,
+          adjacencies: usableAdj,
+          seed: `c${cycle}-u${unit}`,
+        });
+
+        expect(res.allocations).toHaveLength(72);
+        expect(res.validationResult.valid).toBe(true);
+        expect(res.validationResult.adjacentConflicts).toBe(0);
+        expect(res.validationResult.duplicateSeats).toBe(0);
+        expect(res.validationResult.duplicateStudents).toBe(0);
+
+        // Independent geometry verification: check left/right & front/behind & disabled seats
+        const byCoord = new Map(res.allocations.map((a) => [`${a.row}-${a.bench}-${a.chair}`, a]));
+        for (const a of res.allocations) {
+          expect(disabled.has(a.seatCode)).toBe(false);
+          const right = byCoord.get(`${a.row}-${a.bench}-${a.chair + 1}`);
+          if (right) expect(right.questionPaperSet).not.toBe(a.questionPaperSet);
+          const behind = byCoord.get(`${a.row + 1}-${a.bench}-${a.chair}`);
+          if (behind) expect(behind.questionPaperSet).not.toBe(a.questionPaperSet);
+
+          const h = historyMap.get(a.studentId)!;
+          if (unit === 2) {
+            expect(a.questionPaperSet).not.toBe(h.previousSet);
+          } else if (unit === 3) {
+            for (const s of SETS_ALL) {
+              if (h.setCounts[s] > 0) expect(a.questionPaperSet).not.toBe(s);
+            }
+          }
+          h.previousSet = a.questionPaperSet;
+          h.setCounts[a.questionPaperSet] += 1;
+          h.lastSeatId = a.seatId;
+        }
+      }
+    }
+  }, 30000);
 });

@@ -94,7 +94,7 @@ describe('ExamSeat AI API Regression Suite', () => {
   });
 
   describe('Classroom CRUD & Disabled Seats (75 physical / 72 usable)', () => {
-    const testRoomNumber = '3999';
+    const testRoomNumber = `3${String(Date.now()).slice(-3)}`;
     let createdRoomId = '';
 
     it('creates a classroom with 75 physical seats and 3 disabled seats (72 usable)', async () => {

@@ -16,12 +16,44 @@ import {
   Box,
   Clock,
   Shield,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
 import { downloadAuthenticatedFile, formatIstDateTime, getApiErrorMessage } from '../../utils/download';
 import { DashboardSkeleton, TextShimmer } from '../../components/TextShimmer';
 import { Classroom2DMap } from '../../components/Classroom2DMap';
+import { Modal } from '../../components/ui/Modal';
+
+interface VerificationReport {
+  verified: boolean;
+  overallStatus: 'VERIFIED' | 'FAILED';
+  versionNumber: number;
+  verifiedAt: string;
+  totalEligibleStudents: number;
+  totalAllocatedStudents: number;
+  totalMandatoryConflicts: number;
+  adjacentConflicts: number;
+  horizontalConflicts?: number;
+  verticalConflicts?: number;
+  frontConflicts?: number;
+  behindConflicts?: number;
+  historicalSetConflicts: number;
+  duplicateStudents: number;
+  duplicateSeats: number;
+  disabledSeatViolations: number;
+  missingStudents: number;
+  previousSeatRepetitions: number;
+  setDistribution: Record<'SET_A' | 'SET_B' | 'SET_C', number>;
+  conflicts?: Array<{
+    type: string;
+    registrationNumber?: string;
+    seatCode?: string;
+    roomNumber?: string;
+    message: string;
+  }>;
+}
 
 const Classroom3DScene = lazy(() => import('../../components/Classroom3DScene'));
 
@@ -118,6 +150,8 @@ export default function ExaminationDetailPage() {
   const [busyAction, setBusyAction] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
+  const [verificationReport, setVerificationReport] = useState<VerificationReport | null>(null);
 
   const { data: exam, isLoading } = useQuery<ExamDetail>({
     queryKey: ['examination', id],
@@ -221,8 +255,8 @@ export default function ExaminationDetailPage() {
       roomNumber: target3DAlloc?.roomNumber ?? '3010',
     };
 
-  const canGenerateSeating = ['DRAFT', 'PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED', 'RETURNED_FOR_CORRECTION', 'REJECTED'].includes(exam.status);
-  const canApprove = isAdmin && ['PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED'].includes(exam.status);
+  const canGenerateSeating = ['DRAFT', 'PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED', 'VERIFIED', 'APPROVED', 'RETURNED_FOR_CORRECTION', 'REJECTED'].includes(exam.status);
+  const canApprove = isAdmin && ['PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED', 'VERIFIED'].includes(exam.status) && exam.allocations.length > 0;
 
   return (
     <div className="space-y-6">
@@ -257,14 +291,40 @@ export default function ExaminationDetailPage() {
               disabled={Boolean(busyAction)}
               onClick={() =>
                 void runAction('generate', async () => {
-                  await api.post(`/examinations/${exam.id}/generate-seating`);
-                  setNotice('Seating generated and submitted for administrator review.');
+                  const endpoint =
+                    exam.allocations.length > 0
+                      ? `/examinations/${exam.id}/regenerate-seating`
+                      : `/examinations/${exam.id}/generate-seating`;
+                  await api.post(endpoint);
+                  setNotice(
+                    exam.allocations.length > 0
+                      ? 'Seating regenerated with a new allocation version. Verify allocation before approval.'
+                      : 'Seating generated. Verify allocation before administrator approval.'
+                  );
                 })
               }
-              className="h-9 px-3.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5"
+              className="h-9 px-3.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
             >
               {busyAction === 'generate' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
               {exam.allocations.length > 0 ? 'Regenerate Seating' : 'Generate Seating'}
+            </button>
+          )}
+
+          {exam.allocations.length > 0 && (
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() =>
+                void runAction('verify', async () => {
+                  const res = await api.post(`/examinations/${exam.id}/verify-allocation`);
+                  setVerificationReport(res.data.data);
+                  setVerifyModalOpen(true);
+                })
+              }
+              className="h-9 px-3.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {busyAction === 'verify' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 text-[#007AFF]" />}
+              Verify Allocation
             </button>
           )}
 
@@ -699,6 +759,136 @@ export default function ExaminationDetailPage() {
           )}
         </div>
       )}
+
+      {/* Independent Allocation Verification Report Modal */}
+      <Modal
+        open={verifyModalOpen && Boolean(verificationReport)}
+        onClose={() => setVerifyModalOpen(false)}
+        title="Allocation Verification Report"
+        maxWidth="max-w-2xl"
+      >
+        {verificationReport && (
+          <div className="space-y-4">
+            <div
+              className={`p-4 rounded-xl border flex items-start gap-3 ${
+                verificationReport.verified
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
+              }`}
+            >
+              {verificationReport.verified ? (
+                <ShieldCheck className="w-5 h-5 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <div className="font-semibold text-sm">
+                  {verificationReport.verified
+                    ? 'Allocation Verified Successfully'
+                    : 'Allocation Verification Failed'}
+                </div>
+                <div className="text-xs opacity-90 mt-0.5">
+                  Version #{verificationReport.versionNumber} · Verified at{' '}
+                  {new Date(verificationReport.verifiedAt).toLocaleString()}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.totalAllocatedStudents}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Students Verified</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.totalMandatoryConflicts}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Mandatory Conflicts</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.horizontalConflicts ?? 0}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Horizontal Conflicts</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">
+                  {verificationReport.verticalConflicts ?? 0} (F:{verificationReport.frontConflicts ?? 0} / B:{verificationReport.behindConflicts ?? 0})
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Vertical Conflicts</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.historicalSetConflicts}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Historical Set Conflicts</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.duplicateStudents}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Duplicate Students</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.duplicateSeats}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Duplicate Seats</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.disabledSeatViolations}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Disabled Seat Violations</div>
+              </div>
+              <div className="rounded-xl bg-[#F5F5F7] dark:bg-neutral-800 p-3">
+                <div className="text-lg font-bold">{verificationReport.missingStudents}</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">Missing Students</div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-color)] p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Set Distribution: <strong>A: {verificationReport.setDistribution?.SET_A ?? 0}</strong> ·{' '}
+                <strong>B: {verificationReport.setDistribution?.SET_B ?? 0}</strong> ·{' '}
+                <strong>C: {verificationReport.setDistribution?.SET_C ?? 0}</strong>
+              </span>
+              <span className="text-[var(--text-secondary)]">
+                Historical Seat Repetition Warnings: <strong>{verificationReport.previousSeatRepetitions}</strong>
+              </span>
+            </div>
+
+            {verificationReport.conflicts && verificationReport.conflicts.length > 0 && (
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-red-500/20 bg-red-500/5 p-3 space-y-1.5 text-xs">
+                {verificationReport.conflicts.map((c, i) => (
+                  <div key={i} className="text-red-700 dark:text-red-300">
+                    <strong>[{c.type}]</strong> {c.message}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              {canGenerateSeating && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() =>
+                    void runAction('regen-verify', async () => {
+                      await api.post(`/examinations/${exam.id}/regenerate-seating`);
+                      const res = await api.post(`/examinations/${exam.id}/verify-allocation`);
+                      setVerificationReport(res.data.data);
+                    })
+                  }
+                  className="h-9 px-4 rounded-xl bg-[#007AFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {busyAction === 'regen-verify' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  Regenerate &amp; Verify
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setVerifyModalOpen(false)}
+                className="h-9 px-4 rounded-xl border border-[var(--border-color)] text-xs font-medium"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

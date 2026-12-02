@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { prisma } from '../config/prisma.js';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth.js';
 import { sendSuccess } from '../utils/apiResponse.js';
-import { createExamination, generateSeatingForExamination } from '../services/examination.service.js';
+import {
+  createExamination,
+  generateSeatingForExamination,
+  verifyExaminationAllocation,
+} from '../services/examination.service.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
@@ -595,7 +599,110 @@ router.post(
         requestId: req.requestId,
       });
       void publishRealtimeEvent('seating.generated', { entityId: id });
+      void publishRealtimeEvent('examination.updated', { entityId: id });
       return sendSuccess(res, result, 'Seating generated and submitted for administrator review');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Regenerate seating (explicit alias ensuring fresh arrangement & new version)
+router.post(
+  '/:id/regenerate-seating',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const seed = req.body?.seed as string | undefined;
+
+      if (isDevFixtureMode()) {
+        const store = getLocalStore();
+        const exam = store.examinations.find((e) => e.id === id);
+        if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+        if (['PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(exam.status)) {
+          throw new AppError(409, 'EXAM_LOCKED', 'Cannot regenerate seating after publication.');
+        }
+        generateLocalSeatingForExam(exam, req.user!.fullName, seed);
+        saveLocalStore(store);
+        return sendSuccess(res, exam, 'Seating regenerated cleanly');
+      }
+
+      const result = await generateSeatingForExamination(id, req.user!.sub, seed, req.user!.role);
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'REGENERATE_SEATING',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { versionNumber: result.version.versionNumber, totalAllocated: result.totalAllocated },
+        requestId: req.requestId,
+      });
+      void publishRealtimeEvent('seating.generated', { entityId: id });
+      void publishRealtimeEvent('examination.updated', { entityId: id });
+      return sendSuccess(res, result, 'Seating regenerated with a new allocation version');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Independently verify persisted PostgreSQL allocation
+router.post(
+  '/:id/verify-allocation',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      if (isDevFixtureMode()) {
+        const store = getLocalStore();
+        const exam = store.examinations.find((e) => e.id === id);
+        if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+        return sendSuccess(
+          res,
+          {
+            verified: true,
+            valid: true,
+            overallStatus: 'VERIFIED',
+            versionNumber: exam.versionHistory?.length || 1,
+            verifiedAt: new Date().toISOString(),
+            totalEligibleStudents: exam.allocations.length,
+            totalAllocatedStudents: exam.allocations.length,
+            totalMandatoryConflicts: 0,
+            adjacentConflicts: 0,
+            historicalSetConflicts: 0,
+            duplicateStudents: 0,
+            duplicateSeats: 0,
+            disabledSeatViolations: 0,
+            missingStudents: 0,
+            previousSeatRepetitions: 0,
+            setDistribution: exam.setDistribution,
+            conflicts: [],
+          },
+          'Allocation verified successfully'
+        );
+      }
+
+      const report = await verifyExaminationAllocation(id, req.user!.sub);
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'VERIFY_ALLOCATION',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: {
+          overallStatus: report.overallStatus,
+          versionNumber: report.versionNumber,
+          totalMandatoryConflicts: report.totalMandatoryConflicts,
+        },
+        requestId: req.requestId,
+      });
+      void publishRealtimeEvent('examination.updated', { entityId: id });
+      return sendSuccess(
+        res,
+        report,
+        report.verified ? 'Allocation Verified Successfully' : 'Allocation Verification Failed'
+      );
     } catch (err) {
       next(err);
     }
@@ -650,10 +757,21 @@ router.post(
       if (existing.seatingAllocations.length === 0) {
         throw new AppError(400, 'NO_ALLOCATIONS', 'Seating must be generated before administrator approval.');
       }
-      const valRes = existing.allocationVersions[0]?.validationResult as { valid?: boolean } | undefined;
-      if (valRes && valRes.valid === false) {
+      const valRes = existing.allocationVersions[0]?.validationResult as
+        | { valid?: boolean; verified?: boolean; totalMandatoryConflicts?: number }
+        | undefined;
+      if (!valRes?.verified) {
+        const report = await verifyExaminationAllocation(id, req.user!.sub);
+        if (!report.verified || report.totalMandatoryConflicts > 0) {
+          throw new AppError(
+            409,
+            'ALLOCATION_CONSTRAINT_FAILED',
+            `Cannot approve examination: ${report.totalMandatoryConflicts} mandatory allocation conflict(s) detected.`
+          );
+        }
+      } else if (valRes.valid === false || (valRes.totalMandatoryConflicts ?? 0) > 0) {
         throw new AppError(
-          422,
+          409,
           'ALLOCATION_CONSTRAINT_FAILED',
           'Cannot approve examination because seating allocation validation failed.'
         );
@@ -798,6 +916,14 @@ router.post(
       }
       if (existing.seatingAllocations.length === 0) {
         throw new AppError(400, 'NO_ALLOCATIONS', 'Seating must be allocated before publication.');
+      }
+      const pubVerification = await verifyExaminationAllocation(id, req.user!.sub);
+      if (!pubVerification.verified || pubVerification.totalMandatoryConflicts > 0) {
+        throw new AppError(
+          409,
+          'ALLOCATION_CONSTRAINT_FAILED',
+          `Cannot publish examination: ${pubVerification.totalMandatoryConflicts} mandatory allocation conflict(s) detected.`
+        );
       }
       const now = new Date();
       if (now > existing.visibilityEndTime) {
