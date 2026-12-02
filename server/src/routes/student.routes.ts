@@ -305,10 +305,11 @@ router.post(
       }
 
       const student = await prisma.$transaction(async (tx) => {
+        const isTest = Boolean(req.body.isTestRecord ?? false);
         const upserted = await tx.student.upsert({
           where: { registrationNumber: regNo },
           update: { fullName, isActive: true },
-          create: { registrationNumber: regNo, fullName },
+          create: { registrationNumber: regNo, fullName, isTestRecord: isTest },
         });
 
         if (subjectId && sectionId) {
@@ -324,7 +325,7 @@ router.post(
           await tx.rosterMembership.upsert({
             where: { mappingId_studentId: { mappingId: mapping.id, studentId: upserted.id } },
             update: {},
-            create: { mappingId: mapping.id, studentId: upserted.id },
+            create: { mappingId: mapping.id, studentId: upserted.id, isTestRecord: isTest },
           });
         }
 
