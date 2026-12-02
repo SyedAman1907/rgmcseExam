@@ -164,7 +164,7 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
       },
       include: {
         student: { select: { registrationNumber: true, fullName: true } },
-        classroom: { select: { roomNumber: true, name: true } },
+        classroom: { select: { roomNumber: true, name: true, block: true } },
         section: { select: { name: true } },
       },
     });
@@ -178,7 +178,9 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
     }
 
     const firstSec = exam.sections.find((s) => allowedSectionIds.includes(s.sectionId));
-    const classrooms = [...new Set(allocations.map((a) => a.classroom.roomNumber))].join(', ');
+    const roomList = [...new Set(allocations.map((a) => a.classroom.roomNumber))];
+    const classrooms = roomList.join(', ');
+    const blocks = [...new Set(allocations.map((a) => a.classroom.block))].join(', ');
     const isDraft = !['APPROVED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED'].includes(
       exam.status
     );
@@ -199,6 +201,8 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
         sectionName: firstSec?.section.name ?? 'All Sections',
         facultyName: firstSec?.facultyNameSnapshot ?? 'Assigned Faculty',
         classroomName: classrooms || 'Assigned Classroom',
+        blockName: blocks || 'ET BLOCK',
+        regulation: (exam.cohort as { regulation?: string }).regulation || 'R23',
         isDraft,
       },
       allocations.map((a) => ({
@@ -214,9 +218,10 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
 
     const abbr = (exam.subject.abbreviation || exam.subject.code || 'EXAM').replace(/[^A-Za-z0-9]/g, '');
     const secSlug = (firstSec?.section.name ?? 'ALL').replace(/[^A-Za-z0-9-]/g, '');
+    const roomSlug = (roomList[0] || 'ROOM').replace(/[^A-Za-z0-9-]/g, '');
     const unitSlug = exam.examType.replace(/[^A-Za-z0-9]/g, '');
     const dateSlug = exam.examDate.toISOString().slice(0, 10);
-    const fileName = `Attendance_${abbr}_${unitSlug}_${secSlug}_${dateSlug}.pdf`;
+    const fileName = `Attendance_${abbr}_${unitSlug}_${secSlug}_${roomSlug}_${dateSlug}.pdf`;
     const disposition = req.query.preview === '1' || req.query.preview === 'true' ? 'inline' : 'attachment';
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `${disposition}; filename="${fileName}"`);
@@ -325,14 +330,16 @@ router.get('/examinations/:examId/attendance-sections', async (req: Authenticate
     const items = visibleSections.map((sec) => {
       const secAllocs = allocs.filter((a) => a.sectionId === sec.sectionId);
       const secSlug = sec.section.name.replace(/[^A-Za-z0-9-]/g, '');
+      const rooms = [...new Set(secAllocs.map((a) => a.classroom.roomNumber))];
+      const roomSlug = (rooms[0] || 'ROOM').replace(/[^A-Za-z0-9-]/g, '');
       return {
         sectionId: sec.sectionId,
         sectionName: sec.section.name,
         facultyName: sec.facultyNameSnapshot,
-        classroomNames: [...new Set(secAllocs.map((a) => a.classroom.roomNumber))],
+        classroomNames: rooms,
         studentCount: secAllocs.length,
         isDraft,
-        fileName: `Attendance_${abbr}_${unitSlug}_${secSlug}_${dateSlug}.pdf`,
+        fileName: `Attendance_${abbr}_${unitSlug}_${secSlug}_${roomSlug}_${dateSlug}.pdf`,
       };
     });
 
@@ -388,7 +395,9 @@ router.get('/examinations/:examId/attendance.zip', async (req: AuthenticatedRequ
     for (const sec of visibleSections) {
       const secAllocs = allocs.filter((a) => a.sectionId === sec.sectionId);
       if (secAllocs.length === 0) continue;
-      const classrooms = [...new Set(secAllocs.map((a) => a.classroom.roomNumber))].join(', ');
+      const rooms = [...new Set(secAllocs.map((a) => a.classroom.roomNumber))];
+      const classrooms = rooms.join(', ');
+      const roomSlug = (rooms[0] || 'ROOM').replace(/[^A-Za-z0-9-]/g, '');
       const pdfBuffer = await generateAttendancePdf(
         {
           examTitle: exam.title,
@@ -405,6 +414,7 @@ router.get('/examinations/:examId/attendance.zip', async (req: AuthenticatedRequ
           sectionName: sec.section.name,
           facultyName: sec.facultyNameSnapshot,
           classroomName: classrooms || 'Assigned Classroom',
+          regulation: (exam.cohort as { regulation?: string }).regulation || 'R23',
           isDraft,
         },
         secAllocs.map((a) => ({
@@ -419,7 +429,7 @@ router.get('/examinations/:examId/attendance.zip', async (req: AuthenticatedRequ
       );
       const secSlug = sec.section.name.replace(/[^A-Za-z0-9-]/g, '');
       files.push({
-        name: `Attendance_${abbr}_${unitSlug}_${secSlug}_${dateSlug}.pdf`,
+        name: `Attendance_${abbr}_${unitSlug}_${secSlug}_${roomSlug}_${dateSlug}.pdf`,
         data: pdfBuffer,
       });
     }

@@ -493,6 +493,7 @@ export default function StudentPortalPage() {
                 targetChair={result.seat.chair}
                 seatCode={result.seat.seatCode}
                 questionPaperSet={result.seat.questionPaperSet}
+                disabledSeatCodes={result.seat.classroom.disabledSeatCodes ?? []}
               />
             ) : (
               <WebGLErrorBoundary
@@ -506,6 +507,7 @@ export default function StudentPortalPage() {
                     targetChair={result.seat.chair}
                     seatCode={result.seat.seatCode}
                     questionPaperSet={result.seat.questionPaperSet}
+                    disabledSeatCodes={result.seat.classroom.disabledSeatCodes ?? []}
                   />
                 }
               >
@@ -525,6 +527,7 @@ export default function StudentPortalPage() {
                     targetChair={result.seat.chair}
                     seatCode={result.seat.seatCode}
                     questionPaperSet={result.seat.questionPaperSet}
+                    disabledSeatCodes={result.seat.classroom.disabledSeatCodes ?? []}
                   />
                 </Suspense>
               </WebGLErrorBoundary>

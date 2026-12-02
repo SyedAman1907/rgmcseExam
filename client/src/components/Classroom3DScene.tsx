@@ -32,7 +32,7 @@ interface Classroom3DSceneProps {
   targetChair: number;
   seatCode: string;
   questionPaperSet?: string;
-  mode?: 'STUDENT' | 'STAFF';
+  mode?: 'STUDENT' | 'STAFF' | 'FACULTY' | 'ADMIN';
   allocations?: VisualSeatAllocation[];
   disabledSeatCodes?: string[];
   conflictSeatCodes?: string[];
@@ -127,8 +127,8 @@ export default function Classroom3DScene({
   searchQuery = '',
   onSelectSeat,
 }: Classroom3DSceneProps) {
-  const [viewMode, setViewMode] = useState<ViewMode>(mode === 'STAFF' ? 'OVERVIEW' : 'FIND_SEAT');
-  const [playing, setPlaying] = useState(mode !== 'STAFF');
+  const [viewMode, setViewMode] = useState<ViewMode>(mode !== 'STUDENT' ? 'OVERVIEW' : 'FIND_SEAT');
+  const [playing, setPlaying] = useState(mode === 'STUDENT');
   const [completed, setCompleted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [animKey, setAnimKey] = useState(0);
@@ -361,10 +361,10 @@ export default function Classroom3DScene({
             }}
           />
 
-          {/* Floor */}
+          {/* Floor (Neutral gray so #1D1D1F student chairs stand out clearly) */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[classroomCenter[0], 0, classroomCenter[2]]}>
             <planeGeometry args={[classroomSize[0] + 10, classroomSize[2] + 10]} />
-            <meshStandardMaterial color="#1f2937" />
+            <meshStandardMaterial color="#475569" />
           </mesh>
 
           {/* Entrance Marker */}
@@ -409,7 +409,7 @@ export default function Classroom3DScene({
                     const code = `R${r}-B${b}-C${c}`;
                     const pos = getChairPos(r, b, c);
 
-                    if (mode === 'STAFF') {
+                    if (mode !== 'STUDENT') {
                       const alloc = allocations.find(
                         (a) => a.row === r && a.bench === b && a.chair === c
                       );
@@ -480,7 +480,18 @@ export default function Classroom3DScene({
                           <mesh position={[0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
                             <meshStandardMaterial color="#475569" />
                           </mesh>
-                          {alloc && showSets && !dimmed && (
+                          {isDisabled && (
+                            <Text
+                              position={[0, 0.9, 0]}
+                              fontSize={0.28}
+                              color="#EF4444"
+                              anchorX="center"
+                              anchorY="middle"
+                            >
+                              X
+                            </Text>
+                          )}
+                          {alloc && showSets && !dimmed && !isDisabled && (
                             <Text
                               position={[0, 0.96, 0]}
                               fontSize={0.22}
@@ -495,8 +506,9 @@ export default function Classroom3DScene({
                       );
                     }
 
-                    const isTarget = r === targetRow && b === targetBench && c === targetChair;
-                    const chairColor = isTarget ? '#007AFF' : '#25354D';
+                    const isDisabled = disabledSeatCodes.includes(code);
+                    const isTarget = !isDisabled && r === targetRow && b === targetBench && c === targetChair;
+                    const chairColor = isDisabled ? '#374151' : isTarget ? '#007AFF' : '#1D1D1F';
                     const emissive = isTarget ? '#007AFF' : '#000000';
                     const emissiveIntensity = isTarget ? 0.55 : 0;
 
@@ -512,17 +524,29 @@ export default function Classroom3DScene({
                         </mesh>
                         {/* Chair legs */}
                         <mesh position={[-0.17, 0.19, -0.17]} geometry={sharedGeos.leg}>
-                          <meshStandardMaterial color="#475569" />
+                          <meshStandardMaterial color="#64748B" />
                         </mesh>
                         <mesh position={[0.17, 0.19, -0.17]} geometry={sharedGeos.leg}>
-                          <meshStandardMaterial color="#475569" />
+                          <meshStandardMaterial color="#64748B" />
                         </mesh>
                         <mesh position={[-0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
-                          <meshStandardMaterial color="#475569" />
+                          <meshStandardMaterial color="#64748B" />
                         </mesh>
                         <mesh position={[0.17, 0.19, 0.17]} geometry={sharedGeos.leg}>
-                          <meshStandardMaterial color="#475569" />
+                          <meshStandardMaterial color="#64748B" />
                         </mesh>
+                        {/* Red X mark on blocked chairs */}
+                        {isDisabled && (
+                          <Text
+                            position={[0, 0.9, 0]}
+                            fontSize={0.28}
+                            color="#EF4444"
+                            anchorX="center"
+                            anchorY="middle"
+                          >
+                            X
+                          </Text>
+                        )}
                         {/* Question paper sheet on desk for assigned seat */}
                         {isTarget && (
                           <mesh position={[0, 0.72, -0.55]} geometry={sharedGeos.paper}>

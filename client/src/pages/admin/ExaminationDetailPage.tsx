@@ -854,18 +854,32 @@ export default function ExaminationDetailPage() {
                       {sec.facultyName} · Room {sec.classroomNames.join(', ') || 'TBA'} · {sec.studentCount} students
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void downloadAuthenticatedFile(
-                        `/reports/examinations/${exam.id}/attendance.pdf?sectionId=${sec.sectionId}`,
-                        sec.fileName
-                      )
-                    }
-                    className="h-8 px-2.5 rounded-lg bg-[#007AFF] text-white font-semibold shrink-0"
-                  >
-                    PDF
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadAuthenticatedFile(
+                          `/reports/examinations/${exam.id}/attendance.pdf?sectionId=${sec.sectionId}&preview=1`,
+                          sec.fileName
+                        )
+                      }
+                      className="h-8 px-2.5 rounded-lg border border-[var(--border-color)] font-medium"
+                    >
+                      Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadAuthenticatedFile(
+                          `/reports/examinations/${exam.id}/attendance.pdf?sectionId=${sec.sectionId}`,
+                          sec.fileName
+                        )
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-[#007AFF] text-white font-semibold"
+                    >
+                      PDF
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

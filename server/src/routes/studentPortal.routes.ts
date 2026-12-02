@@ -210,6 +210,10 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
             rows: true,
             benchesPerRow: true,
             chairsPerBench: true,
+            seats: {
+              where: { isDisabled: true },
+              select: { seatCode: true },
+            },
           },
         },
         section: { select: { name: true } },
@@ -407,7 +411,15 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         group: groupLabel,
       },
       seat: {
-        classroom: allocation.classroom,
+        classroom: {
+          roomNumber: allocation.classroom.roomNumber,
+          block: allocation.classroom.block,
+          floor: allocation.classroom.floor,
+          rows: allocation.classroom.rows,
+          benchesPerRow: allocation.classroom.benchesPerRow,
+          chairsPerBench: allocation.classroom.chairsPerBench,
+          disabledSeatCodes: allocation.classroom.seats.map((s) => s.seatCode),
+        },
         row: allocation.row,
         bench: allocation.bench,
         chair: allocation.chair,

@@ -27,6 +27,8 @@ export interface AttendancePdfMeta {
   sectionName: string;
   facultyName: string;
   classroomName: string;
+  blockName?: string;
+  regulation?: string;
   totalStudents?: number;
   presentCount?: number;
   absentCount?: number;
@@ -132,7 +134,7 @@ export function generateAttendancePdf(
       doc
         .fontSize(9.5)
         .font('Helvetica-Bold')
-        .text('(AUTONOMOUS)', 88, doc.y + 1, {
+        .text('(AUTONOMOUS), NANDYAL', 88, doc.y + 1, {
           width: 419,
           align: 'center',
         });
@@ -163,29 +165,31 @@ export function generateAttendancePdf(
       doc
         .lineWidth(0.75)
         .strokeColor('#000000')
-        .rect(36, metaTop, 523, 44)
+        .rect(36, metaTop, 523, 74)
         .stroke();
 
-      doc.fillColor('#000000').fontSize(8.3).font('Helvetica');
-      doc.text(
-        `Academic Year: ${meta.academicYear}   |   ${meta.studentYear} ${meta.semester}   |   Unit: ${unitLabel}`,
-        42,
-        metaTop + 6,
-        { width: 511 }
-      );
-      doc.text(
-        `Subject: ${meta.subjectName} (${meta.subjectCode})   |   Section: ${meta.sectionName}   |   Classroom: ${meta.classroomName}`,
-        42,
-        metaTop + 18,
-        { width: 511 }
-      );
-      doc.text(
-        `Faculty: ${meta.facultyName}   |   Date: ${meta.examDate} (${meta.session})   |   Time: ${meta.startTime} - ${meta.endTime}`,
-        42,
-        metaTop + 30,
-        { width: 511 }
-      );
-      doc.y = metaTop + 50;
+      doc.fillColor('#000000').fontSize(8.2).font('Helvetica');
+      const leftX = 42;
+      const rightX = 304;
+      const colW = 250;
+
+      doc.text(`Academic Year: ${meta.academicYear}`, leftX, metaTop + 6, { width: colW });
+      doc.text(`Year & Semester: ${meta.studentYear} ${meta.semester}`, rightX, metaTop + 6, { width: colW });
+
+      doc.text(`Regulation: ${meta.regulation || 'R23'}`, leftX, metaTop + 17, { width: colW });
+      doc.text(`Examination Unit: ${unitLabel}`, rightX, metaTop + 17, { width: colW });
+
+      doc.text(`Subject: ${meta.subjectName} (${meta.subjectCode})`, leftX, metaTop + 28, { width: colW });
+      doc.text(`Section: ${meta.sectionName}`, rightX, metaTop + 28, { width: colW });
+
+      doc.text(`Faculty: ${meta.facultyName}`, leftX, metaTop + 39, { width: colW });
+      doc.text(`Classroom: ${meta.classroomName} (${meta.blockName || 'ET BLOCK'})`, rightX, metaTop + 39, { width: colW });
+
+      doc.text(`Date & Session: ${meta.examDate} (${meta.session})`, leftX, metaTop + 50, { width: colW });
+      doc.text(`Time: ${meta.startTime} - ${meta.endTime}`, rightX, metaTop + 50, { width: colW });
+
+      doc.font('Helvetica-Bold').text(`Total Allocated Students: ${totalCount}`, leftX, metaTop + 61, { width: 511 });
+      doc.y = metaTop + 80;
     };
 
     // Exact 5 required columns: S.No., Registration Number, Student Name, Set Number, Student Signature
@@ -208,7 +212,7 @@ export function generateAttendancePdf(
       doc.text('S.No.', cols.sno.x + 2, y + 6, { width: cols.sno.w - 4, align: 'center' });
       doc.text('Registration Number', cols.reg.x + 6, y + 6, { width: cols.reg.w - 10 });
       doc.text('Student Name', cols.name.x + 6, y + 6, { width: cols.name.w - 10 });
-      doc.text('Set Number', cols.set.x + 2, y + 6, { width: cols.set.w - 4, align: 'center' });
+      doc.text('Set (A/B/C)', cols.set.x + 2, y + 6, { width: cols.set.w - 4, align: 'center' });
       doc.text('Student Signature', cols.sig.x + 2, y + 6, { width: cols.sig.w - 4, align: 'center' });
 
       // Column dividers
@@ -274,7 +278,7 @@ export function generateAttendancePdf(
     });
 
     // Final-page-only attendance summary and 3-column signature block
-    if (y > 672) {
+    if (y > 642) {
       doc.addPage();
       drawHeader();
       y = doc.y + 10;
@@ -285,33 +289,39 @@ export function generateAttendancePdf(
     doc
       .lineWidth(0.75)
       .strokeColor('#000000')
-      .rect(36, y, 523, 30)
+      .rect(36, y, 523, 52)
       .stroke();
-    doc.fillColor('#000000').fontSize(9).font('Helvetica-Bold');
-    doc.text(`Total Students: ${totalCount}`, 46, y + 10, { width: 155 });
+    doc.fillColor('#000000').fontSize(8.8).font('Helvetica-Bold');
+    doc.text(`Total Students: ${totalCount}`, 46, y + 9, { width: 155 });
     doc.text(
-      `Number Present: ${presentCount !== undefined ? presentCount : '__________'}`,
-      210,
-      y + 10,
+      `Number of Students Present: ${presentCount !== undefined ? presentCount : '________'}`,
+      188,
+      y + 9,
+      { width: 190 }
+    );
+    doc.text(
+      `Number of Students Absent: ${absentCount !== undefined ? absentCount : '________'}`,
+      382,
+      y + 9,
       { width: 170 }
     );
-    doc.text(
-      `Number Absent: ${absentCount !== undefined ? absentCount : '__________'}`,
-      392,
-      y + 10,
-      { width: 160 }
+    doc.font('Helvetica').text(
+      'Registration Numbers of Absentees: ____________________________________________________________________',
+      46,
+      y + 29,
+      { width: 503 }
     );
 
-    const sigY = y + 74;
+    const sigY = y + 94;
     doc.lineWidth(0.75).strokeColor('#000000');
-    doc.moveTo(52, sigY).lineTo(178, sigY).stroke();
-    doc.moveTo(234, sigY).lineTo(360, sigY).stroke();
-    doc.moveTo(416, sigY).lineTo(542, sigY).stroke();
+    doc.moveTo(46, sigY).lineTo(182, sigY).stroke();
+    doc.moveTo(229, sigY).lineTo(365, sigY).stroke();
+    doc.moveTo(412, sigY).lineTo(548, sigY).stroke();
 
-    doc.fillColor('#000000').fontSize(9).font('Helvetica-Bold');
-    doc.text('Faculty Signature', 52, sigY + 6, { width: 126, align: 'center' });
-    doc.text('Incharge Signature', 234, sigY + 6, { width: 126, align: 'center' });
-    doc.text('HOD Signature', 416, sigY + 6, { width: 126, align: 'center' });
+    doc.fillColor('#000000').fontSize(8.8).font('Helvetica-Bold');
+    doc.text('Signature of Faculty', 46, sigY + 6, { width: 136, align: 'center' });
+    doc.text('Signature of Incharge', 229, sigY + 6, { width: 136, align: 'center' });
+    doc.text('Signature of HOD', 412, sigY + 6, { width: 136, align: 'center' });
 
     const range = doc.bufferedPageRange();
     for (let i = 0; i < range.count; i++) {

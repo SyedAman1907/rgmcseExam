@@ -29,7 +29,7 @@ interface Classroom2DMapProps {
   targetChair: number;
   seatCode: string;
   questionPaperSet?: string;
-  mode?: 'STUDENT' | 'STAFF';
+  mode?: 'STUDENT' | 'STAFF' | 'FACULTY' | 'ADMIN';
   allocations?: VisualSeatAllocation[];
   disabledSeatCodes?: string[];
   conflictSeatCodes?: string[];
@@ -257,7 +257,7 @@ export function Classroom2DMap({
                 {Array.from({ length: benchesPerRow }, (_, bIdx) => {
                   const b = bIdx + 1;
                   const bx = marginX + bIdx * (benchW + aisleGap);
-                  const isTargetBench = r === targetRow && b === targetBench;
+                  const isTargetBench = mode === 'STUDENT' && r === targetRow && b === targetBench;
 
                   return (
                     <g key={`bench-${r}-${b}`}>
@@ -267,9 +267,9 @@ export function Classroom2DMap({
                         width={benchW}
                         height={benchH}
                         rx={8}
-                        fill={isTargetBench ? 'rgba(0,122,255,0.10)' : 'rgba(148,163,184,0.12)'}
-                        stroke={isTargetBench ? '#007AFF' : 'rgba(148,163,184,0.45)'}
-                        strokeWidth={isTargetBench ? 1.5 : 1}
+                        fill="rgba(148,163,184,0.14)"
+                        stroke="rgba(148,163,184,0.45)"
+                        strokeWidth={1}
                       />
                       <text
                         x={bx + benchW / 2}
@@ -288,7 +288,7 @@ export function Classroom2DMap({
                         const cy = y + benchH / 2 + 1;
                         const code = `R${r}-B${b}-C${c}`;
 
-                        if (mode === 'STAFF') {
+                        if (mode !== 'STUDENT') {
                           const alloc = allocations.find(
                             (a) => a.row === r && a.bench === b && a.chair === c
                           );
@@ -312,9 +312,9 @@ export function Classroom2DMap({
 
                           if (isDisabled) {
                             fill = '#334155';
-                            stroke = '#1E293B';
-                            textFill = '#CBD5E1';
-                            label = '×';
+                            stroke = '#EF4444';
+                            textFill = '#EF4444';
+                            label = '✕';
                           } else if (alloc) {
                             fill = SET_COLORS[alloc.questionPaperSet];
                             stroke = isConflict ? '#DC2626' : isSelected || isSearchMatch ? '#FFFFFF' : 'rgba(255,255,255,0.4)';
@@ -363,14 +363,16 @@ export function Classroom2DMap({
                           );
                         }
 
-                        const isTargetSeat = isTargetBench && c === targetChair;
-                        const targetLabel =
-                          isTargetSeat && questionPaperSet
+                        const isDisabled = disabledSeatCodes.includes(code);
+                        const isTargetSeat = !isDisabled && isTargetBench && c === targetChair;
+                        const targetLabel = isDisabled
+                          ? '✕'
+                          : isTargetSeat && questionPaperSet
                             ? questionPaperSet.replace('SET_', '')
                             : String(c);
 
                         return (
-                          <g key={`chair-${r}-${b}-${c}`} style={{ opacity: isTargetSeat ? 1 : 0.42 }}>
+                          <g key={`chair-${r}-${b}-${c}`} style={{ opacity: isTargetSeat || isDisabled ? 1 : 0.72 }}>
                             {isTargetSeat && (
                               <circle
                                 cx={cx}
@@ -379,7 +381,7 @@ export function Classroom2DMap({
                                 fill="none"
                                 stroke="#007AFF"
                                 strokeWidth={2}
-                                strokeOpacity={0.6}
+                                strokeOpacity={0.65}
                               />
                             )}
                             <rect
@@ -388,9 +390,9 @@ export function Classroom2DMap({
                               width={chairSize}
                               height={chairSize}
                               rx={6}
-                              fill={isTargetSeat ? '#007AFF' : 'rgba(100,116,139,0.22)'}
-                              stroke={isTargetSeat ? '#FFFFFF' : 'rgba(100,116,139,0.4)'}
-                              strokeWidth={isTargetSeat ? 1.5 : 1}
+                              fill={isDisabled ? '#334155' : isTargetSeat ? '#007AFF' : '#1D1D1F'}
+                              stroke={isDisabled ? '#EF4444' : isTargetSeat ? '#FFFFFF' : '#52525B'}
+                              strokeWidth={isDisabled || isTargetSeat ? 1.5 : 1}
                             />
                             <text
                               x={cx}
@@ -398,8 +400,7 @@ export function Classroom2DMap({
                               textAnchor="middle"
                               fontSize={10}
                               fontWeight={700}
-                              fill={isTargetSeat ? '#FFFFFF' : 'currentColor'}
-                              opacity={isTargetSeat ? 1 : 0.75}
+                              fill={isDisabled ? '#EF4444' : '#FFFFFF'}
                             >
                               {targetLabel}
                             </text>
