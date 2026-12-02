@@ -34,6 +34,7 @@ export default function StudentPortalPage() {
   const [countdownText, setCountdownText] = useState('');
   const clockOffsetRef = useRef(0);
   const autoRefetchedRef = useRef(false);
+  const requestSeqRef = useRef(0);
 
   const performLookup = useCallback(async (rawReg: string, silent = false) => {
     const normalized = rawReg.trim().toUpperCase();
@@ -43,6 +44,7 @@ export default function StudentPortalPage() {
       }
       return;
     }
+    const seq = ++requestSeqRef.current;
     if (!silent) {
       setError('');
       setLoading(true);
@@ -57,13 +59,18 @@ export default function StudentPortalPage() {
           headers: { 'Cache-Control': 'no-cache' },
         }
       );
-      const payload = res.data.data;
+      if (seq !== requestSeqRef.current) return; // Ignore stale out-of-order response
+      const payload = res.data?.data ?? res.data;
+      if (!payload || typeof payload !== 'object' || !payload.state) {
+        throw new Error('Unexpected response structure from seat-lookup API.');
+      }
       if (payload?.serverTime) {
         clockOffsetRef.current = new Date(payload.serverTime).getTime() - Date.now();
       }
       autoRefetchedRef.current = false;
       setResult(payload);
     } catch (err: unknown) {
+      if (seq !== requestSeqRef.current) return;
       if (!silent) {
         const status = (err as { response?: { status?: number } })?.response?.status;
         const serverMsg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data
@@ -261,7 +268,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'NO_EXAM_SCHEDULED' && (
+        {(result?.state === 'NO_EXAM_SCHEDULED' || result?.state === 'NO_EXAM') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-center space-y-2 shadow-xs">
             <h2 className="text-xl font-semibold text-[var(--text-primary)]">You're all clear!</h2>
             <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
@@ -274,7 +281,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED' || result?.state === 'PENDING_APPROVAL') && (
+        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED' || result?.state === 'PENDING_APPROVAL' || result?.state === 'UPCOMING') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
             <div className="flex items-center gap-2 font-semibold text-lg">
               <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
