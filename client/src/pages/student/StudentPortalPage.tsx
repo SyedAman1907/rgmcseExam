@@ -82,13 +82,21 @@ export default function StudentPortalPage() {
 
   // Live server-synced countdown & automatic refetch when publicationTime arrives
   useEffect(() => {
-    if (result?.state !== 'NOT_YET_PUBLISHED' || !result?.publicationTime) {
+    const isWaiting =
+      result?.state === 'AWAITING_PUBLICATION' ||
+      result?.state === 'NOT_YET_PUBLISHED' ||
+      result?.state === 'ALLOCATION_PENDING';
+    if (!isWaiting) {
       setCountdownText('');
       return;
     }
-    const pubMs = new Date(result.publicationTime).getTime();
+    const pubMs = result?.publicationTime ? new Date(result.publicationTime).getTime() : 0;
 
     const tick = () => {
+      if (!pubMs) {
+        setCountdownText('');
+        return;
+      }
       const serverNow = Date.now() + clockOffsetRef.current;
       const diff = pubMs - serverNow;
       if (diff <= 0) {
@@ -109,7 +117,7 @@ export default function StudentPortalPage() {
 
     tick();
     const timer = window.setInterval(tick, 1000);
-    // Controlled 15s fallback poll while waiting for publication
+    // Controlled 15s fallback poll while waiting for publication or allocation
     const poll = window.setInterval(() => {
       void performLookup(regInput || result.registrationNumber, true);
     }, 15_000);
@@ -202,6 +210,33 @@ export default function StudentPortalPage() {
           </div>
         )}
 
+        {result?.state === 'STUDENT_NOT_FOUND' && (
+          <div className="p-8 rounded-2xl border border-amber-500/30 bg-amber-500/5 text-center space-y-2 shadow-xs">
+            <h2 className="text-xl font-semibold text-amber-700 dark:text-amber-300">
+              Student Record Not Found
+            </h2>
+            <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
+              No active permanent student record was found for{' '}
+              <span className="font-mono font-semibold text-[var(--text-primary)]">
+                {result.registrationNumber}
+              </span>
+              . Please verify your registration number or contact the Examination Cell if your nominal roster has not been uploaded yet.
+            </p>
+          </div>
+        )}
+
+        {result?.state === 'ALLOCATION_PENDING' && (
+          <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
+            <div className="flex items-center gap-2 font-semibold text-lg">
+              <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
+              Seating Allocation In Progress
+            </div>
+            <p className="text-sm text-[var(--text-secondary)]">
+              You are enrolled for {result.subject?.name} ({result.subject?.code}). Seating allocation is currently being finalized and will appear here once published.
+            </p>
+          </div>
+        )}
+
         {result?.state === 'NO_EXAM_SCHEDULED' && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-center space-y-2 shadow-xs">
             <h2 className="text-xl font-semibold text-[var(--text-primary)]">You're all clear!</h2>
@@ -215,7 +250,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'NOT_YET_PUBLISHED' && (
+        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
             <div className="flex items-center gap-2 font-semibold text-lg">
               <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
@@ -254,7 +289,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'COMPLETED' && (
+        {(result?.state === 'EXAM_COMPLETED' || result?.state === 'COMPLETED') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
             <h2 className="text-lg font-semibold">Well done!</h2>
             <p className="text-sm text-[var(--text-secondary)]">
@@ -269,7 +304,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'SEATING_AVAILABLE' && (
+        {(result?.state === 'SEAT_AVAILABLE' || result?.state === 'SEATING_AVAILABLE') && (
           <div className="space-y-4 sm:space-y-6">
             <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 sm:p-6 space-y-4 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-color)]">
@@ -328,7 +363,8 @@ export default function StudentPortalPage() {
                     {result.seat.questionPaperSet.replace('SET_', 'Set ')}
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] truncate">
-                    Section {result.examination.section} • {result.examination.facultyName}
+                    Section {result.examination.section}
+                    {result.examination.group ? ` (${result.examination.group})` : ''} • {result.examination.facultyName}
                   </div>
                 </div>
               </div>

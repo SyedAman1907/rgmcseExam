@@ -175,20 +175,23 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     if (!student || !student.isActive) {
       return sendSuccess(
         res,
-        { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo },
-        'No currently available examination'
+        { state: 'STUDENT_NOT_FOUND', registrationNumber: regNo },
+        'No active student record found for this registration number'
       );
     }
 
     const now = new Date();
     const nowMs = now.getTime();
+    const groupInfo = resolveStudentGroup(regNo);
+    const groupLabel = groupInfo ? `Group ${groupInfo}` : 'Group A';
+
+    // 1. Check current verified/latest seating allocation for any active or upcoming examination
     const allocation = await prisma.seatingAllocation.findFirst({
       where: {
         studentId: student.id,
         allocationVersion: { isCurrent: true },
         examination: {
-          publicationConfirmed: true,
-          status: { in: ['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING'] },
+          status: { notIn: ['CANCELLED', 'REJECTED'] },
           endTime: { gt: now },
         },
       },
@@ -215,6 +218,49 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     });
 
     if (!allocation) {
+      // 2. Check subject-specific permanent roster memberships for examinations without an allocation yet
+      const memberships = await prisma.rosterMembership.findMany({
+        where: { studentId: student.id, mapping: { isActive: true } },
+        include: { mapping: { select: { cohortId: true, subjectId: true, sectionId: true } } },
+      });
+
+      if (memberships.length > 0) {
+        const upcomingRosterExam = await prisma.examination.findFirst({
+          where: {
+            OR: memberships.map((m) => ({
+              cohortId: m.mapping.cohortId,
+              subjectId: m.mapping.subjectId,
+              sections: { some: { sectionId: m.mapping.sectionId } },
+            })),
+            status: { notIn: ['CANCELLED', 'REJECTED', 'COMPLETED'] },
+            endTime: { gt: now },
+          },
+          include: { subject: { select: { name: true, code: true } } },
+          orderBy: { startTime: 'asc' },
+        });
+
+        if (upcomingRosterExam) {
+          return sendSuccess(
+            res,
+            {
+              state:
+                upcomingRosterExam.status === 'DRAFT' || upcomingRosterExam.status === 'SCHEDULED'
+                  ? 'ALLOCATION_PENDING'
+                  : 'AWAITING_PUBLICATION',
+              registrationNumber: regNo,
+              studentName: student.fullName,
+              subject: upcomingRosterExam.subject,
+              examType: upcomingRosterExam.examType,
+              publicationTime: upcomingRosterExam.publicationTime,
+              startTime: upcomingRosterExam.startTime,
+              serverTime: now.toISOString(),
+            },
+            'Examination seating allocation is pending'
+          );
+        }
+      }
+
+      // 3. Check for recently cancelled examination
       const cancelledAlloc = await prisma.seatingAllocation.findFirst({
         where: {
           studentId: student.id,
@@ -246,9 +292,40 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         );
       }
 
+      // 4. Check for recently completed examination (within last 24h)
+      const yesterday = new Date(nowMs - 24 * 60 * 60 * 1000);
+      const completedAlloc = await prisma.seatingAllocation.findFirst({
+        where: {
+          studentId: student.id,
+          allocationVersion: { isCurrent: true },
+          examination: {
+            status: { in: ['COMPLETED', 'PUBLISHED', 'ONGOING'] },
+            endTime: { lte: now, gte: yesterday },
+          },
+        },
+        include: {
+          examination: { include: { subject: { select: { name: true, code: true } } } },
+        },
+        orderBy: { examination: { endTime: 'desc' } },
+      });
+
+      if (completedAlloc) {
+        return sendSuccess(
+          res,
+          {
+            state: 'EXAM_COMPLETED',
+            registrationNumber: regNo,
+            studentName: student.fullName,
+            subject: completedAlloc.examination.subject,
+            serverTime: now.toISOString(),
+          },
+          'Examination completed'
+        );
+      }
+
       return sendSuccess(
         res,
-        { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo },
+        { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo, studentName: student.fullName },
         'No currently available examination'
       );
     }
@@ -263,14 +340,19 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       return sendSuccess(
         res,
         {
-          state: 'NOT_YET_PUBLISHED',
+          state: 'AWAITING_PUBLICATION',
           registrationNumber: regNo,
+          studentName: student.fullName,
           subject: exam.subject,
+          examType: exam.examType,
+          publicationConfirmed: exam.publicationConfirmed,
           publicationTime: exam.publicationTime,
           startTime: exam.startTime,
           serverTime: now.toISOString(),
         },
-        'Seating not published yet'
+        exam.publicationConfirmed
+          ? 'Seating scheduled for publication'
+          : 'Awaiting administrator publication authorization'
       );
     }
 
@@ -280,6 +362,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         {
           state: 'VISIBILITY_CLOSED',
           registrationNumber: regNo,
+          studentName: student.fullName,
           subject: exam.subject,
           serverTime: now.toISOString(),
         },
@@ -307,7 +390,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     const examSection = exam.sections.find((s) => s.sectionId === allocation.sectionId);
 
     const responsePayload = {
-      state: 'SEATING_AVAILABLE',
+      state: 'SEAT_AVAILABLE',
       registrationNumber: regNo,
       studentName: student.fullName,
       serverTime: now.toISOString(),
@@ -321,6 +404,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         subject: exam.subject,
         facultyName: examSection?.facultyNameSnapshot ?? 'Assigned Faculty',
         section: allocation.section.name,
+        group: groupLabel,
       },
       seat: {
         classroom: allocation.classroom,
