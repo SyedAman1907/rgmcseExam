@@ -34,7 +34,9 @@ export default function PendingApprovalsPage() {
     queryFn: async () => (await api.get('/examinations')).data.data ?? [],
   });
 
-  const pending = exams.filter((e) => e.status === 'PENDING_APPROVAL');
+  const pending = exams.filter((e) =>
+    ['PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED'].includes(e.status)
+  );
   const recentDecisions = exams.filter((e) => ['APPROVED', 'REJECTED', 'RETURNED_FOR_CORRECTION', 'PUBLISHED'].includes(e.status));
 
   async function handleApprove(exam: ExamItem) {

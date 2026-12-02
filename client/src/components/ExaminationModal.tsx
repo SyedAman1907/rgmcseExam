@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, AlertTriangle, CheckCircle2, Sparkles } from 'lucide-react';
+import { Loader2, AlertTriangle, CheckCircle2, Sparkles, Users } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuthStore } from '../stores/authStore';
 import { getApiErrorMessage } from '../utils/download';
@@ -100,6 +100,7 @@ export function ExaminationModal({
   const [pubTime, setPubTime] = useState('09:10');
   const [selectedClassroomIds, setSelectedClassroomIds] = useState<string[]>([]);
   const [instructions, setInstructions] = useState('');
+  const [showStudentsPreview, setShowStudentsPreview] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -215,6 +216,27 @@ export function ExaminationModal({
   }, [selectedCohort, selectedSubject, examType, customExamType, titleManuallyEdited]);
 
   const selectedMappings = subjectMappings.filter((m) => selectedSectionIds.includes(m.sectionId));
+  const selectedMappingIds = selectedMappings.map((m) => m.id);
+  const { data: previewRosterStudents = [], isFetching: loadingRosterPreview } = useQuery<
+    Array<{ id: string; registrationNumber: string; fullName: string; sectionName?: string }>
+  >({
+    queryKey: ['exam-modal-roster-preview', selectedMappingIds],
+    enabled: open && showStudentsPreview && selectedMappingIds.length > 0,
+    queryFn: async () => {
+      const results = await Promise.all(
+        selectedMappings.map(async (m) => {
+          const res = await api.get(`/mappings/${m.id}/roster`);
+          const list = (res.data.data?.students ?? []) as Array<{
+            id: string;
+            registrationNumber: string;
+            fullName: string;
+          }>;
+          return list.map((s) => ({ ...s, sectionName: m.section.name }));
+        })
+      );
+      return results.flat();
+    },
+  });
   const requiredSeats = selectedMappings.reduce(
     (sum, m) => sum + (m._count?.rosterMemberships ?? 0),
     0
@@ -270,6 +292,10 @@ export function ExaminationModal({
     }
     if (selectedSectionIds.length === 0) {
       setError('Please select at least one mapped section.');
+      return;
+    }
+    if (requiredSeats === 0) {
+      setError('Cannot create an examination with zero mapped students. Please upload the permanent roster first.');
       return;
     }
     if (selectedClassroomIds.length === 0) {
@@ -518,6 +544,40 @@ export function ExaminationModal({
                 </button>
               );
             })}
+            {selectedMappings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowStudentsPreview((v) => !v)}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)] flex items-center gap-1.5"
+              >
+                <Users className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                {showStudentsPreview ? 'Hide Students' : `View Students (${requiredSeats})`}
+              </button>
+            )}
+          </div>
+        )}
+
+        {showStudentsPreview && selectedMappings.length > 0 && (
+          <div className="mt-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3 space-y-2">
+            <div className="text-xs font-semibold flex items-center justify-between">
+              <span>Permanent Roster Students ({requiredSeats})</span>
+              {loadingRosterPreview && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            </div>
+            {previewRosterStudents.length === 0 && !loadingRosterPreview ? (
+              <div className="text-xs text-amber-600">No students mapped in the selected permanent roster yet.</div>
+            ) : (
+              <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border-color)]/50 text-xs">
+                {previewRosterStudents.map((stu, idx) => (
+                  <div key={`${stu.id}-${idx}`} className="py-1 flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold">{stu.registrationNumber}</span>
+                    <span className="flex-1 truncate">{stu.fullName}</span>
+                    {stu.sectionName && (
+                      <span className="text-[11px] text-[var(--text-secondary)]">Sec {stu.sectionName}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

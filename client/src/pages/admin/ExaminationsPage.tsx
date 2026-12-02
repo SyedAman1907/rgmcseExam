@@ -90,7 +90,7 @@ export default function ExaminationsPage() {
 
       <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 shadow-xs space-y-4">
         <div className="flex flex-wrap gap-2">
-          {['', 'PENDING_APPROVAL', 'APPROVED', 'PUBLISHED', 'SCHEDULED', 'COMPLETED', 'DRAFT'].map((st) => (
+          {['', 'PENDING_REVIEW', 'APPROVED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED', 'DRAFT'].map((st) => (
             <button
               key={st || 'ALL'}
               type="button"
@@ -163,7 +163,7 @@ export default function ExaminationsPage() {
                             <Sparkles className="w-3 h-3" /> Generate
                           </button>
                         )}
-                        {isAdmin && exam.status === 'PENDING_APPROVAL' && (
+                        {isAdmin && ['PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED'].includes(exam.status) && (
                           <button
                             type="button"
                             onClick={() => void quickAction(exam.id, 'approve')}
@@ -172,7 +172,7 @@ export default function ExaminationsPage() {
                             <CheckCircle2 className="w-3 h-3" /> Approve
                           </button>
                         )}
-                        {exam.status === 'APPROVED' && (
+                        {isAdmin && exam.status === 'APPROVED' && (
                           <button
                             type="button"
                             onClick={() => void quickAction(exam.id, 'publish')}

@@ -54,6 +54,10 @@ enum ExamType {
 
 enum ExamStatus {
   DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  RETURNED_FOR_CORRECTION
   SCHEDULED
   ALLOCATED
   VERIFIED
@@ -62,6 +66,12 @@ enum ExamStatus {
   ONGOING
   COMPLETED
   CANCELLED
+}
+
+enum AttendanceStatus {
+  NOT_MARKED
+  PRESENT
+  ABSENT
 }
 
 enum QuestionPaperSet {
@@ -226,6 +236,7 @@ model Student {
   fullName           String
   department         String   @default("Computer Science and Engineering")
   isActive           Boolean  @default(true)
+  isTestRecord       Boolean  @default(false)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -277,12 +288,13 @@ model FacultySubjectMapping {
 }
 
 model RosterMembership {
-  id        String                @id @default(uuid()) @db.Uuid
-  mappingId String                @db.Uuid
-  mapping   FacultySubjectMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
-  studentId String                @db.Uuid
-  student   Student               @relation(fields: [studentId], references: [id], onDelete: Restrict)
-  createdAt DateTime              @default(now())
+  id           String                @id @default(uuid()) @db.Uuid
+  mappingId    String                @db.Uuid
+  mapping      FacultySubjectMapping @relation(fields: [mappingId], references: [id], onDelete: Cascade)
+  studentId    String                @db.Uuid
+  student      Student               @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  isTestRecord Boolean               @default(false)
+  createdAt    DateTime              @default(now())
 
   @@unique([mappingId, studentId])
   @@index([studentId])
@@ -376,6 +388,9 @@ model Examination {
   visibilityEndTime    DateTime       @db.Timestamptz(6)
   status               ExamStatus     @default(DRAFT)
   publicationConfirmed Boolean        @default(false)
+  instructions         String?
+  rejectionReason      String?
+  isTestRecord         Boolean        @default(false)
   createdById          String         @db.Uuid
   createdBy            User           @relation("ExamCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   cancelledAt          DateTime?      @db.Timestamptz(6)
@@ -466,6 +481,7 @@ model SeatingAllocation {
   chair               Int
   seatCode            String
   questionPaperSet    QuestionPaperSet
+  attendanceStatus    AttendanceStatus  @default(NOT_MARKED)
   createdAt           DateTime          @default(now())
 
   @@unique([examinationId, allocationVersionId, studentId])

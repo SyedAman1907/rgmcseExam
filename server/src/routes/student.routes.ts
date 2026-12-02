@@ -4,7 +4,11 @@ import ExcelJS from 'exceljs';
 import { prisma } from '../config/prisma.js';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth.js';
 import { uploadMiddleware } from '../middleware/upload.js';
-import { parseStudentFile } from '../services/studentImport.service.js';
+import {
+  parseStudentFile,
+  isLikelyRegNo,
+  isLikelyPersonName,
+} from '../services/studentImport.service.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
@@ -100,18 +104,42 @@ router.get('/', authorize('ADMIN', 'FACULTY'), async (req: AuthenticatedRequest,
       );
     }
 
-    const where = search
-      ? {
-          OR: [
-            { registrationNumber: { contains: search, mode: 'insensitive' as const } },
-            { fullName: { contains: search, mode: 'insensitive' as const } },
-          ],
-        }
-      : {};
+    const where: Record<string, unknown> = {
+      isActive: true,
+      ...(search
+        ? {
+            OR: [
+              { registrationNumber: { contains: search, mode: 'insensitive' as const } },
+              { fullName: { contains: search, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+      ...(req.user!.role === 'FACULTY' || subjectId || sectionId
+        ? {
+            rosterMemberships: {
+              some: {
+                mapping: {
+                  isActive: true,
+                  ...(req.user!.role === 'FACULTY' ? { facultyUserId: req.user!.sub } : {}),
+                  ...(subjectId ? { subjectId } : {}),
+                  ...(sectionId ? { sectionId } : {}),
+                },
+              },
+            },
+          }
+        : {}),
+      ...(groupFilter
+        ? {
+            enrollments: {
+              some: { group: groupFilter },
+            },
+          }
+        : {}),
+    };
 
-    const [items, total] = await Promise.all([
+    const [rawItems, total] = await Promise.all([
       prisma.student.findMany({
-        where,
+        where: where as never,
         skip,
         take: limit,
         orderBy: { registrationNumber: 'asc' },
@@ -122,14 +150,76 @@ router.get('/', authorize('ADMIN', 'FACULTY'), async (req: AuthenticatedRequest,
               cohort: { include: { academicYear: true } },
             },
           },
+          rosterMemberships: {
+            where: {
+              mapping: {
+                isActive: true,
+                ...(req.user!.role === 'FACULTY' ? { facultyUserId: req.user!.sub } : {}),
+              },
+            },
+            include: {
+              mapping: {
+                include: {
+                  subject: { select: { id: true, name: true, code: true, abbreviation: true } },
+                  section: { select: { id: true, name: true, group: true } },
+                  faculty: { select: { id: true, fullName: true } },
+                  cohort: { include: { academicYear: true } },
+                },
+              },
+            },
+          },
         },
       }),
-      prisma.student.count({ where }),
+      prisma.student.count({ where: where as never }),
     ]);
+
+    const items = rawItems.map((s) => {
+      const memberships = s.rosterMemberships.map((rm) => rm.mapping);
+      const matching = memberships.filter(
+        (m) => (!subjectId || m.subjectId === subjectId) && (!sectionId || m.sectionId === sectionId)
+      );
+      const primary = matching[0] || memberships[0];
+      const enrollment = s.enrollments[0];
+      const detectedGroup = resolveStudentGroup(s.registrationNumber);
+      const groupCode: 'GROUP_A' | 'GROUP_B' =
+        enrollment?.group ?? (detectedGroup === 'B' ? 'GROUP_B' : 'GROUP_A');
+      const cohort = primary?.cohort || enrollment?.cohort;
+      const yearLabel = cohort ? cohort.studentYear.replace('_YEAR', '') : 'III';
+      const semLabel = cohort ? cohort.semester.replace('_SEMESTER', '') : 'II';
+
+      return {
+        id: s.id,
+        registrationNumber: s.registrationNumber,
+        fullName: s.fullName,
+        department: s.department,
+        isActive: s.isActive,
+        isTestRecord: s.isTestRecord,
+        group: groupCode === 'GROUP_A' ? 'Group A' : 'Group B',
+        groupCode,
+        academicYear: cohort?.academicYear?.name ?? '2026-2027',
+        yearSemester: `${yearLabel} Year ${semLabel} Sem`,
+        subject: primary
+          ? `${primary.subject.name} (${primary.subject.abbreviation || primary.subject.code})`
+          : 'Unassigned',
+        subjectId: primary?.subjectId ?? null,
+        section: primary?.section.name ?? enrollment?.section.name ?? '—',
+        sectionId: primary?.sectionId ?? enrollment?.sectionId ?? null,
+        enrollmentsCount: memberships.length,
+        assignedSubjects: memberships.map((m) => ({
+          mappingId: m.id,
+          subjectId: m.subjectId,
+          subjectName: m.subject.name,
+          subjectCode: m.subject.code,
+          sectionId: m.sectionId,
+          sectionName: m.section.name,
+          facultyName: m.faculty.fullName,
+        })),
+      };
+    });
 
     return sendSuccess(
       res,
-      { items, total, page, limit, totalPages: Math.ceil(total / limit) },
+      { items, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
       'Students retrieved'
     );
   } catch (err) {
@@ -150,6 +240,12 @@ router.post(
 
       if (!regNo || !fullName) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Registration number and student name are required.');
+      }
+      if (!isLikelyRegNo(regNo)) {
+        throw new AppError(400, 'INVALID_REG_NO', 'Invalid registration number format. Student names cannot be used as registration numbers.');
+      }
+      if (!isLikelyPersonName(fullName)) {
+        throw new AppError(400, 'INVALID_STUDENT_NAME', 'Invalid student name. Registration numbers cannot be used as student names.');
       }
 
       const detectedGroup = resolveStudentGroup(regNo);
@@ -207,10 +303,31 @@ router.post(
         return sendSuccess(res, student, 'Student saved successfully', 201);
       }
 
-      const student = await prisma.student.upsert({
-        where: { registrationNumber: regNo },
-        update: { fullName },
-        create: { registrationNumber: regNo, fullName },
+      const student = await prisma.$transaction(async (tx) => {
+        const upserted = await tx.student.upsert({
+          where: { registrationNumber: regNo },
+          update: { fullName, isActive: true },
+          create: { registrationNumber: regNo, fullName },
+        });
+
+        if (subjectId && sectionId) {
+          const mapping = await tx.facultySubjectMapping.findFirst({
+            where: { subjectId, sectionId, isActive: true },
+          });
+          if (!mapping) {
+            throw new AppError(400, 'MISSING_MAPPING', 'No active faculty mapping exists for this subject and section.');
+          }
+          if (req.user!.role === 'FACULTY' && mapping.facultyUserId !== req.user!.sub) {
+            throw new AppError(403, 'FORBIDDEN', 'You can only add students to your own assigned sections.');
+          }
+          await tx.rosterMembership.upsert({
+            where: { mappingId_studentId: { mappingId: mapping.id, studentId: upserted.id } },
+            update: {},
+            create: { mappingId: mapping.id, studentId: upserted.id },
+          });
+        }
+
+        return upserted;
       });
       return sendSuccess(res, student, 'Student saved successfully', 201);
     } catch (err) {
@@ -288,6 +405,25 @@ router.delete(
         return sendSuccess(res, null, 'Student removed from roster');
       }
 
+      if (subjectId && sectionId) {
+        const mapping = await prisma.facultySubjectMapping.findFirst({
+          where: { subjectId, sectionId, isActive: true },
+        });
+        if (mapping) {
+          if (req.user!.role === 'FACULTY' && mapping.facultyUserId !== req.user!.sub) {
+            throw new AppError(403, 'FORBIDDEN', 'Unauthorized roster modification.');
+          }
+          await prisma.rosterMembership.deleteMany({
+            where: { mappingId: mapping.id, studentId: id },
+          });
+        }
+        return sendSuccess(res, null, 'Student removed from subject roster');
+      }
+
+      if (req.user!.role !== 'ADMIN') {
+        throw new AppError(403, 'FORBIDDEN', 'Faculty can only remove students from a specific assigned roster.');
+      }
+
       await prisma.student.update({ where: { id }, data: { isActive: false } });
       return sendSuccess(res, null, 'Student archived');
     } catch (err) {
@@ -347,17 +483,48 @@ router.post(
   authorize('ADMIN', 'FACULTY'),
   async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
-      const { rows, cohortId, subjectId, sectionId, group, fileName } = req.body as {
+      const { rows, cohortId, subjectId, sectionId, group, fileName, replaceRoster } = req.body as {
         rows: Array<{ registrationNumber: string; fullName: string }>;
         cohortId?: string;
         subjectId?: string;
         sectionId: string;
         group: 'GROUP_A' | 'GROUP_B';
         fileName?: string;
+        replaceRoster?: boolean;
       };
 
       if (!Array.isArray(rows) || rows.length === 0 || !sectionId || !group) {
         throw new AppError(400, 'VALIDATION_ERROR', 'rows, sectionId, and group are required.');
+      }
+
+      if (req.user!.role === 'FACULTY' && !subjectId) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Faculty must select an assigned subject and section.');
+      }
+
+      // Re-validate every single record on the backend before persisting
+      const validatedRows: Array<{ regNo: string; fullName: string }> = [];
+      const seen = new Set<string>();
+      for (const row of rows) {
+        const regNo = normalizeRegistrationNumber(String(row.registrationNumber || ''));
+        const fullName = String(row.fullName || '').trim().replace(/\s+/g, ' ');
+        if (!isLikelyRegNo(regNo)) {
+          throw new AppError(
+            400,
+            'INVALID_REG_NO',
+            `Invalid registration number "${row.registrationNumber}". Student names cannot be imported as registration numbers.`
+          );
+        }
+        if (!isLikelyPersonName(fullName)) {
+          throw new AppError(
+            400,
+            'INVALID_STUDENT_NAME',
+            `Invalid student name "${row.fullName}" for registration number ${regNo}.`
+          );
+        }
+        if (!seen.has(regNo)) {
+          seen.add(regNo);
+          validatedRows.push({ regNo, fullName });
+        }
       }
 
       if (isDevFixtureMode()) {
@@ -452,10 +619,13 @@ router.post(
           let insertedRows = 0;
           let updatedRows = 0;
 
-          for (const row of rows) {
-            const regNo = normalizeRegistrationNumber(row.registrationNumber);
-            const fullName = row.fullName.trim().replace(/\s+/g, ' ');
+          if (replaceRoster && targetMapping) {
+            await tx.rosterMembership.deleteMany({
+              where: { mappingId: targetMapping.id },
+            });
+          }
 
+          for (const { regNo, fullName } of validatedRows) {
             let student = await tx.student.findUnique({ where: { registrationNumber: regNo } });
             if (!student) {
               student = await tx.student.create({
@@ -463,25 +633,28 @@ router.post(
               });
               insertedRows++;
             } else {
-              // Preserve existing official student name on master record
               updatedRows++;
             }
 
-            await tx.studentEnrollment.upsert({
+            // Create cohort enrollment if missing, without overwriting another subject's section
+            const existingEnrollment = await tx.studentEnrollment.findUnique({
               where: {
                 studentId_cohortId: {
                   studentId: student.id,
                   cohortId: resolvedCohort.id,
                 },
               },
-              update: { sectionId, group },
-              create: {
-                studentId: student.id,
-                cohortId: resolvedCohort.id,
-                sectionId,
-                group,
-              },
             });
+            if (!existingEnrollment) {
+              await tx.studentEnrollment.create({
+                data: {
+                  studentId: student.id,
+                  cohortId: resolvedCohort.id,
+                  sectionId,
+                  group,
+                },
+              });
+            }
 
             if (targetMapping) {
               await tx.rosterMembership.upsert({
@@ -504,7 +677,7 @@ router.post(
             data: {
               importType: 'STUDENT_IMPORT',
               fileName: fileName || 'manual-import.xlsx',
-              totalRows: rows.length,
+              totalRows: validatedRows.length,
               insertedRows,
               updatedRows,
               skippedRows: 0,
@@ -513,7 +686,7 @@ router.post(
             },
           });
 
-          return { totalRows: rows.length, insertedRows, updatedRows };
+          return { totalRows: validatedRows.length, insertedRows, updatedRows };
         },
         { timeout: 60000, maxWait: 10000 }
       );
@@ -533,5 +706,109 @@ router.post(
     }
   }
 );
+
+// Safe inspection of existing student records for reversed registration numbers & names (Admin only)
+router.get('/repair/preview', authorize('ADMIN'), async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    if (isDevFixtureMode()) {
+      const store = getLocalStore();
+      const flagged = store.students
+        .filter((s) => !isLikelyRegNo(s.registrationNumber) || isLikelyRegNo(s.fullName))
+        .map((s) => {
+          const canSwap = !isLikelyRegNo(s.registrationNumber) && isLikelyRegNo(s.fullName);
+          return {
+            id: s.id,
+            currentRegNo: s.registrationNumber,
+            currentName: s.fullName,
+            issue: canSwap ? 'REVERSED_REG_AND_NAME' : 'INVALID_REG_OR_NAME',
+            proposedRegNo: canSwap ? normalizeRegistrationNumber(s.fullName) : null,
+            proposedName: canSwap ? s.registrationNumber.trim() : null,
+            hasExamHistory: false,
+          };
+        });
+      return sendSuccess(res, { totalChecked: store.students.length, corruptedCount: flagged.length, records: flagged }, 'Data repair preview generated');
+    }
+
+    const students = await prisma.student.findMany({
+      include: { _count: { select: { seatingAllocations: true } } },
+    });
+
+    const flagged = students
+      .filter((s) => !isLikelyRegNo(s.registrationNumber) || isLikelyRegNo(s.fullName))
+      .map((s) => {
+        const canSwap = !isLikelyRegNo(s.registrationNumber) && isLikelyRegNo(s.fullName);
+        return {
+          id: s.id,
+          currentRegNo: s.registrationNumber,
+          currentName: s.fullName,
+          issue: canSwap ? 'REVERSED_REG_AND_NAME' : 'INVALID_REG_OR_NAME',
+          proposedRegNo: canSwap ? normalizeRegistrationNumber(s.fullName) : null,
+          proposedName: canSwap ? s.registrationNumber.trim() : null,
+          hasExamHistory: s._count.seatingAllocations > 0,
+        };
+      });
+
+    return sendSuccess(
+      res,
+      { totalChecked: students.length, corruptedCount: flagged.length, records: flagged },
+      'Data repair preview generated'
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Apply verified repair for reversed registration number & student name records (Admin only)
+router.post('/repair/commit', authorize('ADMIN'), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const repairs = req.body?.repairs as Array<{ id: string; registrationNumber: string; fullName: string }>;
+    if (!Array.isArray(repairs) || repairs.length === 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'repairs array is required.');
+    }
+
+    for (const r of repairs) {
+      const reg = normalizeRegistrationNumber(r.registrationNumber);
+      const name = r.fullName.trim().replace(/\s+/g, ' ');
+      if (!isLikelyRegNo(reg) || !isLikelyPersonName(name)) {
+        throw new AppError(400, 'VALIDATION_ERROR', `Proposed repair for ${r.id} is not a valid registration number and student name pair.`);
+      }
+    }
+
+    if (isDevFixtureMode()) {
+      return sendSuccess(res, { repairedCount: 0 }, 'No repairs needed');
+    }
+
+    const repaired = await prisma.$transaction(async (tx) => {
+      let count = 0;
+      for (const r of repairs) {
+        const existing = await tx.student.findUnique({ where: { id: r.id } });
+        if (!existing) continue;
+        const reg = normalizeRegistrationNumber(r.registrationNumber);
+        const name = r.fullName.trim().replace(/\s+/g, ' ');
+        const conflict = await tx.student.findUnique({ where: { registrationNumber: reg } });
+        if (conflict && conflict.id !== existing.id) continue;
+        await tx.student.update({
+          where: { id: existing.id },
+          data: { registrationNumber: reg, fullName: name },
+        });
+        count++;
+      }
+      return count;
+    });
+
+    await recordAuditLog({
+      actorId: req.user!.sub,
+      actorRole: req.user!.role,
+      action: 'REPAIR_STUDENT_RECORDS',
+      entityType: 'Student',
+      newValues: { repairedCount: repaired },
+      requestId: req.requestId,
+    });
+
+    return sendSuccess(res, { repairedCount: repaired }, `Safely repaired ${repaired} student record(s).`);
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default router;

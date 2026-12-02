@@ -95,24 +95,24 @@ router.get('/dashboard', async (req: AuthenticatedRequest, res: Response, next: 
     }
     const facultyUserId = req.user!.sub;
 
-    const [mappings, examinations] = await Promise.all([
+    const [mappings, rawExams] = await Promise.all([
       prisma.facultySubjectMapping.findMany({
         where: { facultyUserId, isActive: true },
         include: {
-          subject: { select: { id: true, name: true, code: true } },
+          subject: { select: { id: true, name: true, code: true, abbreviation: true } },
           section: { select: { id: true, name: true, group: true } },
+          cohort: { include: { academicYear: true } },
           _count: { select: { rosterMemberships: true } },
         },
       }),
       prisma.examination.findMany({
         where: {
-          sections: { some: { facultyUserId } },
+          OR: [{ createdById: facultyUserId }, { sections: { some: { facultyUserId } } }],
           status: { not: 'CANCELLED' },
         },
         include: {
           subject: { select: { id: true, name: true, code: true } },
           sections: {
-            where: { facultyUserId },
             include: { section: { select: { id: true, name: true, group: true } } },
           },
           reservations: {
@@ -123,6 +123,15 @@ router.get('/dashboard', async (req: AuthenticatedRequest, res: Response, next: 
         orderBy: { startTime: 'desc' },
       }),
     ]);
+
+    const examinations = rawExams.map((exam) => ({
+      ...exam,
+      subjectName: exam.subject.name,
+      subjectCode: exam.subject.code,
+      sectionNames: exam.sections.map((s) => s.section.name),
+      roomNumbers: exam.reservations.map((r) => r.classroom.roomNumber),
+      studentCount: exam.sections.reduce((sum, s) => sum + s.studentCountSnapshot, 0),
+    }));
 
     return sendSuccess(res, { mappings, examinations }, 'Faculty portal data retrieved');
   } catch (err) {

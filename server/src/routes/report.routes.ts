@@ -80,6 +80,14 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
         return secOk && roomOk;
       });
 
+      if (rows.length === 0) {
+        throw new AppError(
+          400,
+          'NO_ALLOCATIONS',
+          'Seating allocation is missing or incomplete. Generate seating before downloading the Attendance PDF.'
+        );
+      }
+
       const classrooms = [...new Set(rows.map((r) => r.roomNumber))].join(', ');
       const sections = [...new Set(rows.map((r) => r.sectionName))].join(', ');
       const subjectObj = store.subjects.find((s) => s.id === exam.subjectId);
@@ -151,6 +159,7 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
         examinationId: examId,
         sectionId: { in: allowedSectionIds },
         allocationVersion: { isCurrent: true },
+        ...(classroomId ? { classroomId } : {}),
       },
       include: {
         student: { select: { registrationNumber: true, fullName: true } },
@@ -158,6 +167,14 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
         section: { select: { name: true } },
       },
     });
+
+    if (allocations.length === 0) {
+      throw new AppError(
+        400,
+        'NO_ALLOCATIONS',
+        'Seating allocation is missing or incomplete. Generate seating before downloading the Attendance PDF.'
+      );
+    }
 
     const firstSec = exam.sections.find((s) => allowedSectionIds.includes(s.sectionId));
     const classrooms = [...new Set(allocations.map((a) => a.classroom.roomNumber))].join(', ');
@@ -186,6 +203,7 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
         bench: a.bench,
         chair: a.chair,
         questionPaperSet: a.questionPaperSet,
+        attendanceStatus: a.attendanceStatus,
       }))
     );
 

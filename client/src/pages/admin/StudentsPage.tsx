@@ -1,10 +1,23 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Upload, Search, Trash2, Edit2, Loader2, Download } from 'lucide-react';
+import {
+  Plus,
+  Upload,
+  Search,
+  Trash2,
+  Edit2,
+  Loader2,
+  Download,
+  Eye,
+  ShieldCheck,
+  Users,
+  BookOpen,
+} from 'lucide-react';
 import { api } from '../../services/api';
+import { useAuthStore } from '../../stores/authStore';
 import { Modal } from '../../components/ui/Modal';
 import { RosterUploadModal } from '../../components/RosterUploadModal';
-import { getApiErrorMessage } from '../../utils/download';
+import { formatIstDateTime, getApiErrorMessage } from '../../utils/download';
 import { DashboardSkeleton } from '../../components/TextShimmer';
 
 interface StudentRow {
@@ -17,11 +30,36 @@ interface StudentRow {
   sectionId: string | null;
   group: string;
   groupCode: 'GROUP_A' | 'GROUP_B';
+  academicYear?: string;
   yearSemester: string;
+  assignedSubjects?: Array<{
+    mappingId: string;
+    subjectId: string;
+    subjectName: string;
+    subjectCode: string;
+    sectionId: string;
+    sectionName: string;
+    facultyName: string;
+  }>;
+}
+
+interface MappingRosterRow {
+  id: string;
+  subjectId: string;
+  sectionId: string;
+  updatedAt?: string;
+  faculty: { id: string; fullName: string };
+  subject: { id: string; name: string; code: string; abbreviation?: string };
+  section: { id: string; name: string; group: 'GROUP_A' | 'GROUP_B' };
+  _count: { rosterMemberships: number };
 }
 
 export default function StudentsPage() {
   const qc = useQueryClient();
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'ADMIN';
+
+  const [activeTab, setActiveTab] = useState<'MASTER' | 'ROSTERS'>('MASTER');
   const [search, setSearch] = useState('');
   const [subjectFilter, setSubjectFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
@@ -31,6 +69,26 @@ export default function StudentsPage() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<StudentRow | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadSubjectId, setUploadSubjectId] = useState<string | undefined>();
+  const [uploadSectionId, setUploadSectionId] = useState<string | undefined>();
+
+  const [viewRosterMapping, setViewRosterMapping] = useState<MappingRosterRow | null>(null);
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [repairModalOpen, setRepairModalOpen] = useState(false);
+  const [repairData, setRepairData] = useState<{
+    totalChecked: number;
+    corruptedCount: number;
+    records: Array<{
+      id: string;
+      currentRegNo: string;
+      currentName: string;
+      issue: string;
+      proposedRegNo: string | null;
+      proposedName: string | null;
+      hasExamHistory: boolean;
+    }>;
+  } | null>(null);
+  const [repairLoading, setRepairLoading] = useState(false);
 
   const [regNo, setRegNo] = useState('');
   const [fullName, setFullName] = useState('');
@@ -48,6 +106,20 @@ export default function StudentsPage() {
   const { data: sections = [] } = useQuery<Array<{ id: string; name: string; group: 'GROUP_A' | 'GROUP_B' }>>({
     queryKey: ['sections'],
     queryFn: async () => (await api.get('/sections')).data.data ?? [],
+  });
+
+  const { data: mappings = [], isLoading: loadingMappings } = useQuery<MappingRosterRow[]>({
+    queryKey: ['mappings'],
+    queryFn: async () => (await api.get('/mappings')).data.data ?? [],
+  });
+
+  const { data: viewRosterData, isFetching: loadingRosterModal } = useQuery<{
+    total: number;
+    students: Array<{ id: string; registrationNumber: string; fullName: string }>;
+  }>({
+    queryKey: ['mapping-roster', viewRosterMapping?.id],
+    enabled: Boolean(viewRosterMapping),
+    queryFn: async () => (await api.get(`/mappings/${viewRosterMapping!.id}/roster`)).data.data,
   });
 
   const { data, isLoading } = useQuery({
@@ -111,6 +183,49 @@ export default function StudentsPage() {
     }
   }
 
+  async function handleCheckRepair() {
+    setError('');
+    setRepairLoading(true);
+    setRepairModalOpen(true);
+    try {
+      const res = await api.get('/students/repair/preview');
+      setRepairData(res.data.data);
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    } finally {
+      setRepairLoading(false);
+    }
+  }
+
+  async function handleApplyRepair() {
+    if (!repairData) return;
+    const fixable = repairData.records
+      .filter((r) => r.proposedRegNo && r.proposedName)
+      .map((r) => ({ id: r.id, registrationNumber: r.proposedRegNo!, fullName: r.proposedName! }));
+    if (fixable.length === 0) return;
+    setRepairLoading(true);
+    try {
+      await api.post('/students/repair/commit', { repairs: fixable });
+      await qc.invalidateQueries({ queryKey: ['students'] });
+      await handleCheckRepair();
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    } finally {
+      setRepairLoading(false);
+    }
+  }
+
+  async function handleRemoveFromRoster(mappingId: string, studentId: string) {
+    try {
+      await api.delete(`/mappings/${mappingId}/roster/${studentId}`);
+      await qc.invalidateQueries({ queryKey: ['mapping-roster', mappingId] });
+      await qc.invalidateQueries({ queryKey: ['mappings'] });
+      await qc.invalidateQueries({ queryKey: ['students'] });
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    }
+  }
+
   function exportCsv() {
     const headers = ['S.No.', 'Registration Number', 'Student Name', 'Subject', 'Section', 'Group', 'Year and Semester'];
     const lines = [
@@ -146,6 +261,15 @@ export default function StudentsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => void handleCheckRepair()}
+              className="h-10 px-3.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-xs font-medium flex items-center gap-1.5 hover:border-[var(--accent-primary)]"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-primary)]" /> Data Integrity Check
+            </button>
+          )}
           <button
             type="button"
             onClick={exportCsv}
@@ -157,6 +281,8 @@ export default function StudentsPage() {
             type="button"
             onClick={() => {
               setError('');
+              setUploadSubjectId(subjectFilter || undefined);
+              setUploadSectionId(sectionFilter || undefined);
               setUploadModalOpen(true);
             }}
             className="h-10 px-3.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-xs font-semibold flex items-center gap-1.5"
@@ -181,7 +307,103 @@ export default function StudentsPage() {
         </div>
       </div>
 
-      {/* Filters */}
+      {/* View Mode Switcher */}
+      <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab('MASTER')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+            activeTab === 'MASTER'
+              ? 'bg-[var(--accent-primary)] text-white'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" /> Student Master ({data?.total ?? 0})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('ROSTERS')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+            activeTab === 'ROSTERS'
+              ? 'bg-[var(--accent-primary)] text-white'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5" /> Subject-Wise Permanent Rosters ({mappings.length})
+        </button>
+      </div>
+
+      {activeTab === 'ROSTERS' ? (
+        <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 space-y-4">
+          {loadingMappings ? (
+            <DashboardSkeleton />
+          ) : mappings.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[var(--text-secondary)]">
+              No active subject-section mappings found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
+                    <th className="py-2.5 px-3 font-medium">Subject</th>
+                    <th className="py-2.5 px-3 font-medium">Code</th>
+                    <th className="py-2.5 px-3 font-medium">Section</th>
+                    <th className="py-2.5 px-3 font-medium">Group</th>
+                    <th className="py-2.5 px-3 font-medium">Assigned Faculty</th>
+                    <th className="py-2.5 px-3 font-medium">Total Students</th>
+                    <th className="py-2.5 px-3 font-medium">Last Updated</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mappings.map((m) => (
+                    <tr key={m.id} className="border-b border-[var(--border-color)]/60 hover:bg-[var(--bg-primary)]/40">
+                      <td className="py-2.5 px-3 font-medium">{m.subject.name}</td>
+                      <td className="py-2.5 px-3 font-mono text-xs">{m.subject.code}</td>
+                      <td className="py-2.5 px-3">
+                        <span className="px-2 py-0.5 rounded-lg bg-[var(--selected-bg)] text-[var(--accent-primary)] text-xs font-semibold">
+                          Section {m.section.name}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs">{m.section.group === 'GROUP_A' ? 'Group A' : 'Group B'}</td>
+                      <td className="py-2.5 px-3 text-xs">{m.faculty.fullName}</td>
+                      <td className="py-2.5 px-3 font-semibold text-xs">{m._count.rosterMemberships}</td>
+                      <td className="py-2.5 px-3 text-xs text-[var(--text-secondary)]">
+                        {m.updatedAt ? formatIstDateTime(m.updatedAt) : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRosterSearch('');
+                            setViewRosterMapping(m);
+                          }}
+                          className="h-8 px-2.5 rounded-lg border border-[var(--border-color)] text-xs font-medium inline-flex items-center gap-1 hover:border-[var(--accent-primary)]"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> View Roster
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUploadSubjectId(m.subjectId);
+                            setUploadSectionId(m.sectionId);
+                            setUploadModalOpen(true);
+                          }}
+                          className="h-8 px-2.5 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          <Upload className="w-3.5 h-3.5" /> Upload / Replace
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+      /* Filters */
       <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="relative">
@@ -271,7 +493,27 @@ export default function StudentsPage() {
                       </td>
                       <td className="py-2.5 px-3 font-mono font-semibold text-xs">{stu.registrationNumber}</td>
                       <td className="py-2.5 px-3 font-medium">{stu.fullName}</td>
-                      <td className="py-2.5 px-3 text-xs">{stu.subject}</td>
+                      <td className="py-2.5 px-3 text-xs">
+                        {stu.assignedSubjects && stu.assignedSubjects.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {stu.assignedSubjects.slice(0, 3).map((asg) => (
+                              <span
+                                key={asg.mappingId}
+                                className="px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-color)] text-[11px]"
+                              >
+                                {asg.subjectCode} • {asg.sectionName}
+                              </span>
+                            ))}
+                            {stu.assignedSubjects.length > 3 && (
+                              <span className="text-[11px] text-[var(--text-secondary)]">
+                                +{stu.assignedSubjects.length - 3} more
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          stu.subject
+                        )}
+                      </td>
                       <td className="py-2.5 px-3">
                         <span className="px-2 py-0.5 rounded-lg bg-[var(--selected-bg)] text-[var(--accent-primary)] text-xs font-semibold">
                           {stu.section}
@@ -335,6 +577,137 @@ export default function StudentsPage() {
           </>
         )}
       </div>
+      )}
+
+      {/* View Subject-Wise Permanent Roster Modal */}
+      <Modal
+        open={Boolean(viewRosterMapping)}
+        onClose={() => setViewRosterMapping(null)}
+        title={
+          viewRosterMapping
+            ? `${viewRosterMapping.subject.name} (${viewRosterMapping.subject.code}) — Section ${viewRosterMapping.section.name}`
+            : 'Permanent Roster'
+        }
+        subtitle={
+          viewRosterMapping
+            ? `Faculty: ${viewRosterMapping.faculty.fullName} • ${viewRosterData?.total ?? 0} students`
+            : undefined
+        }
+      >
+        <div className="space-y-3">
+          <input
+            type="text"
+            value={rosterSearch}
+            onChange={(e) => setRosterSearch(e.target.value)}
+            placeholder="Search registration number or student name..."
+            className="w-full h-9 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+          />
+          {loadingRosterModal ? (
+            <DashboardSkeleton />
+          ) : (
+            <div className="max-h-96 overflow-y-auto border border-[var(--border-color)] rounded-xl">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-[var(--bg-secondary)] border-b border-[var(--border-color)]">
+                  <tr>
+                    <th className="py-2 px-3">S.No.</th>
+                    <th className="py-2 px-3">Registration No.</th>
+                    <th className="py-2 px-3">Student Name</th>
+                    <th className="py-2 px-3 text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(viewRosterData?.students ?? [])
+                    .filter((s) => {
+                      const q = rosterSearch.trim().toLowerCase();
+                      return (
+                        !q ||
+                        s.registrationNumber.toLowerCase().includes(q) ||
+                        s.fullName.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((s, idx) => (
+                      <tr key={s.id} className="border-b border-[var(--border-color)]/50">
+                        <td className="py-2 px-3 text-[var(--text-secondary)]">{idx + 1}</td>
+                        <td className="py-2 px-3 font-mono font-semibold">{s.registrationNumber}</td>
+                        <td className="py-2 px-3">{s.fullName}</td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveFromRoster(viewRosterMapping!.id, s.id)}
+                            className="p-1 rounded-lg text-red-500 hover:bg-red-500/10"
+                            title="Remove from this subject roster"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Safe Data Integrity Repair Modal (Admin Only) */}
+      <Modal
+        open={repairModalOpen}
+        onClose={() => setRepairModalOpen(false)}
+        title="Student Master Data Integrity Check"
+        subtitle="Detects reversed registration numbers and student names without guessing or modifying exam history"
+        footer={
+          repairData && repairData.records.some((r) => r.proposedRegNo && r.proposedName) ? (
+            <button
+              type="button"
+              disabled={repairLoading}
+              onClick={() => void handleApplyRepair()}
+              className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5"
+            >
+              {repairLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Apply Verified Swaps
+            </button>
+          ) : undefined
+        }
+      >
+        {repairLoading ? (
+          <DashboardSkeleton />
+        ) : repairData ? (
+          <div className="space-y-3 text-xs">
+            <div>
+              Checked <strong>{repairData.totalChecked}</strong> student records —{' '}
+              <strong>{repairData.corruptedCount}</strong> issue(s) found.
+            </div>
+            {repairData.corruptedCount === 0 ? (
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                All student registration numbers and names in PostgreSQL pass validation cleanly.
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto border border-[var(--border-color)] rounded-xl">
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-[var(--bg-secondary)] border-b border-[var(--border-color)]">
+                    <tr>
+                      <th className="py-2 px-3">Current Reg. No.</th>
+                      <th className="py-2 px-3">Current Name</th>
+                      <th className="py-2 px-3">Proposed Correction</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {repairData.records.map((r) => (
+                      <tr key={r.id} className="border-b border-[var(--border-color)]/50">
+                        <td className="py-2 px-3 text-red-500 font-mono">{r.currentRegNo}</td>
+                        <td className="py-2 px-3">{r.currentName}</td>
+                        <td className="py-2 px-3 text-emerald-600">
+                          {r.proposedRegNo ? `${r.proposedRegNo} — ${r.proposedName}` : 'Requires source roster'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Modal>
 
       {/* Add / Edit Student Modal */}
       <Modal
@@ -440,8 +813,8 @@ export default function StudentsPage() {
         onClose={() => setUploadModalOpen(false)}
         subjects={subjects}
         sections={sections}
-        initialSubjectId={subjectFilter}
-        initialSectionId={sectionFilter}
+        initialSubjectId={uploadSubjectId || subjectFilter}
+        initialSectionId={uploadSectionId || sectionFilter}
       />
     </div>
   );

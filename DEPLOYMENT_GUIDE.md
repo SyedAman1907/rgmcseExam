@@ -11,6 +11,7 @@
 ### Backend (`rgmcseExam` / `server/.env`)
 - `NODE_ENV=production`
 - `NPM_CONFIG_INCLUDE=dev` (**Required on Railway** so `npm ci` installs `typescript`, `prisma`, and `@types/*` during build)
+- `NPM_CONFIG_INCLUDE=dev` (**Required on Railway** so `npm ci` installs `typescript`, `prisma`, and `@types/*` during build)
 - `PORT=5000` (overridden automatically by Railway `$PORT`)
 - `DATABASE_URL=${{Postgres.DATABASE_URL}}` (Railway internal PostgreSQL connection string — never commit secrets)
 - `JWT_SECRET` (minimum 16–32 random bytes)

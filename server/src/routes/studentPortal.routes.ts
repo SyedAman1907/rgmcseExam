@@ -140,7 +140,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
 
     const student = await prisma.student.findUnique({
       where: { registrationNumber: regNo },
-      select: { id: true, registrationNumber: true, isActive: true },
+      select: { id: true, registrationNumber: true, fullName: true, isActive: true },
     });
 
     if (!student || !student.isActive) {
@@ -184,6 +184,37 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     });
 
     if (!allocation) {
+      const cancelledAlloc = await prisma.seatingAllocation.findFirst({
+        where: {
+          studentId: student.id,
+          allocationVersion: { isCurrent: true },
+          examination: {
+            status: 'CANCELLED',
+            endTime: { gt: now },
+          },
+        },
+        include: {
+          examination: {
+            include: { subject: { select: { name: true, code: true } } },
+          },
+        },
+        orderBy: { examination: { startTime: 'desc' } },
+      });
+
+      if (cancelledAlloc) {
+        return sendSuccess(
+          res,
+          {
+            state: 'EXAM_CANCELLED',
+            registrationNumber: regNo,
+            studentName: student.fullName,
+            subject: cancelledAlloc.examination.subject,
+            cancelReason: cancelledAlloc.examination.cancelReason || 'Cancelled by examination controller.',
+          },
+          'Examination cancelled'
+        );
+      }
+
       return sendSuccess(
         res,
         { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo },
@@ -220,6 +251,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       {
         state: 'SEATING_AVAILABLE',
         registrationNumber: regNo,
+        studentName: student.fullName,
         examination: {
           id: exam.id,
           title: exam.title,

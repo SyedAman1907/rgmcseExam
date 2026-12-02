@@ -235,4 +235,128 @@ router.delete(
   }
 );
 
+// View permanent roster students for a specific subject-section mapping
+router.get(
+  '/:id/roster',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      if (isDevFixtureMode()) {
+        const store = getLocalStore();
+        const mapping = store.mappings.find((m) => m.id === id && m.isActive);
+        if (!mapping) throw new AppError(404, 'MAPPING_NOT_FOUND', 'Faculty mapping not found.');
+        if (req.user!.role === 'FACULTY' && mapping.facultyUserId !== req.user!.sub) {
+          throw new AppError(403, 'FORBIDDEN', 'You can only view rosters for your own assigned sections.');
+        }
+        const stuById = new Map(store.students.map((s) => [s.id, s]));
+        const students = store.rosterMemberships
+          .filter((rm) => rm.mappingId === id)
+          .map((rm) => stuById.get(rm.studentId))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s && s.isActive))
+          .sort((a, b) => a.registrationNumber.localeCompare(b.registrationNumber))
+          .map((s) => ({
+            id: s.id,
+            registrationNumber: s.registrationNumber,
+            fullName: s.fullName,
+            group: s.group,
+          }));
+        return sendSuccess(res, { mappingId: id, total: students.length, students }, 'Permanent roster retrieved');
+      }
+
+      const mapping = await prisma.facultySubjectMapping.findUnique({
+        where: { id },
+        include: {
+          subject: { select: { id: true, name: true, code: true } },
+          section: { select: { id: true, name: true, group: true } },
+          faculty: { select: { id: true, fullName: true } },
+          cohort: { include: { academicYear: true } },
+          rosterMemberships: {
+            include: {
+              student: { select: { id: true, registrationNumber: true, fullName: true, isActive: true } },
+            },
+          },
+        },
+      });
+      if (!mapping || !mapping.isActive) {
+        throw new AppError(404, 'MAPPING_NOT_FOUND', 'Faculty mapping not found.');
+      }
+      if (req.user!.role === 'FACULTY' && mapping.facultyUserId !== req.user!.sub) {
+        throw new AppError(403, 'FORBIDDEN', 'You can only view rosters for your own assigned sections.');
+      }
+
+      const students = mapping.rosterMemberships
+        .filter((rm) => rm.student.isActive)
+        .map((rm) => ({
+          id: rm.student.id,
+          registrationNumber: rm.student.registrationNumber,
+          fullName: rm.student.fullName,
+        }))
+        .sort((a, b) => a.registrationNumber.localeCompare(b.registrationNumber));
+
+      return sendSuccess(
+        res,
+        {
+          mappingId: mapping.id,
+          subject: mapping.subject,
+          section: mapping.section,
+          faculty: mapping.faculty,
+          cohort: mapping.cohort,
+          updatedAt: mapping.updatedAt,
+          total: students.length,
+          students,
+        },
+        'Permanent roster retrieved'
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Remove a student from a specific permanent subject-section roster without deleting master record
+router.delete(
+  '/:id/roster/:studentId',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const mappingId = String(req.params.id);
+      const studentId = String(req.params.studentId);
+      if (isDevFixtureMode()) {
+        const store = getLocalStore();
+        const mapping = store.mappings.find((m) => m.id === mappingId && m.isActive);
+        if (!mapping) throw new AppError(404, 'MAPPING_NOT_FOUND', 'Faculty mapping not found.');
+        if (req.user!.role === 'FACULTY' && mapping.facultyUserId !== req.user!.sub) {
+          throw new AppError(403, 'FORBIDDEN', 'Unauthorized roster modification.');
+        }
+        store.rosterMemberships = store.rosterMemberships.filter(
+          (rm) => !(rm.mappingId === mappingId && rm.studentId === studentId)
+        );
+        saveLocalStore(store);
+        return sendSuccess(res, null, 'Student removed from subject roster');
+      }
+
+      const mapping = await prisma.facultySubjectMapping.findUnique({ where: { id: mappingId } });
+      if (!mapping) throw new AppError(404, 'MAPPING_NOT_FOUND', 'Faculty mapping not found.');
+      if (req.user!.role === 'FACULTY' && mapping.facultyUserId !== req.user!.sub) {
+        throw new AppError(403, 'FORBIDDEN', 'Unauthorized roster modification.');
+      }
+      await prisma.rosterMembership.deleteMany({
+        where: { mappingId, studentId },
+      });
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'REMOVE_FROM_ROSTER',
+        entityType: 'RosterMembership',
+        entityId: `${mappingId}:${studentId}`,
+        requestId: req.requestId,
+      });
+      return sendSuccess(res, null, 'Student removed from subject roster');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 export default router;

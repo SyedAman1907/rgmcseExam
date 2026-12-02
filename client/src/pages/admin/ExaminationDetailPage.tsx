@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -13,17 +13,24 @@ import {
   UserCheck,
   UserX,
   Ban,
+  Box,
+  Clock,
+  Shield,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
 import { downloadAuthenticatedFile, formatIstDateTime, getApiErrorMessage } from '../../utils/download';
-import { DashboardSkeleton } from '../../components/TextShimmer';
+import { DashboardSkeleton, TextShimmer } from '../../components/TextShimmer';
+import { Classroom2DMap } from '../../components/Classroom2DMap';
+
+const Classroom3DScene = lazy(() => import('../../components/Classroom3DScene'));
 
 interface AllocationRow {
   id: string;
   registrationNumber: string;
   studentName: string;
   sectionName: string;
+  classroomId?: string;
   roomNumber: string;
   row: number;
   bench: number;
@@ -31,6 +38,18 @@ interface AllocationRow {
   seatCode: string;
   questionPaperSet: 'SET_A' | 'SET_B' | 'SET_C';
   attendanceStatus: 'NOT_MARKED' | 'PRESENT' | 'ABSENT';
+}
+
+interface ClassroomLayoutInfo {
+  id: string;
+  roomNumber: string;
+  name: string;
+  block: string;
+  floor: string;
+  rows: number;
+  benchesPerRow: number;
+  chairsPerBench: number;
+  usableCapacity: number;
 }
 
 interface ExamDetail {
@@ -51,11 +70,31 @@ interface ExamDetail {
   sectionNames: string[];
   facultyName: string;
   roomNumbers: string[];
+  classroomCapacity?: number;
+  classrooms?: ClassroomLayoutInfo[];
   studentCount: number;
+  mappedStudentCount?: number;
   setDistribution: Record<'SET_A' | 'SET_B' | 'SET_C', number>;
   rejectionReason?: string;
+  instructions?: string;
   allocations: AllocationRow[];
+  versionHistory?: Array<{
+    versionNumber: number;
+    generatedAt: string;
+    generatedBy: string;
+    seed: string;
+    isCurrent?: boolean;
+  }>;
+  activityLogs?: Array<{
+    id: string;
+    action: string;
+    actorRole: string;
+    actor?: { fullName?: string };
+    createdAt: string;
+  }>;
 }
+
+type DetailTab = 'OVERVIEW' | 'STUDENTS' | 'SEATING' | '3D' | 'ATTENDANCE' | 'ACTIVITY';
 
 export default function ExaminationDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -64,9 +103,10 @@ export default function ExaminationDetailPage() {
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
 
-  const [tab, setTab] = useState<'SEATING' | 'ATTENDANCE'>('SEATING');
+  const [tab, setTab] = useState<DetailTab>('SEATING');
   const [search, setSearch] = useState('');
   const [roomFilter, setRoomFilter] = useState('');
+  const [selected3DStudentId, setSelected3DStudentId] = useState('');
   const [attendanceDraft, setAttendanceDraft] = useState<Record<string, 'PRESENT' | 'ABSENT' | 'NOT_MARKED'>>({});
   const [busyAction, setBusyAction] = useState('');
   const [error, setError] = useState('');
@@ -109,6 +149,7 @@ export default function ExaminationDetailPage() {
       await qc.invalidateQueries({ queryKey: ['examination', id] });
       await qc.invalidateQueries({ queryKey: ['examinations'] });
       await qc.invalidateQueries({ queryKey: ['admin-dashboard'] });
+      await qc.invalidateQueries({ queryKey: ['faculty-dashboard'] });
     } catch (err) {
       setError(getApiErrorMessage(err));
     } finally {
@@ -151,8 +192,30 @@ export default function ExaminationDetailPage() {
     );
   }
 
+  const totalMapped = exam.mappedStudentCount ?? exam.studentCount ?? exam.allocations.length;
+  const totalAllocated = exam.allocations.length;
+  const unallocated = Math.max(0, totalMapped - totalAllocated);
+  const totalCapacity =
+    exam.classroomCapacity ??
+    exam.classrooms?.reduce((s, c) => s + c.usableCapacity, 0) ??
+    Math.max(totalAllocated, 75);
+  const availableSeats = Math.max(0, totalCapacity - totalAllocated);
   const presentCount = exam.allocations.filter((a) => effectiveStatus(a) === 'PRESENT').length;
   const absentCount = exam.allocations.filter((a) => effectiveStatus(a) === 'ABSENT').length;
+
+  const target3DAlloc =
+    exam.allocations.find((a) => a.id === selected3DStudentId) ?? exam.allocations[0];
+  const target3DRoom =
+    exam.classrooms?.find((c) => c.roomNumber === target3DAlloc?.roomNumber) ??
+    exam.classrooms?.[0] ?? {
+      rows: 5,
+      benchesPerRow: 3,
+      chairsPerBench: 5,
+      roomNumber: target3DAlloc?.roomNumber ?? '3010',
+    };
+
+  const canGenerateSeating = ['DRAFT', 'PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED', 'RETURNED_FOR_CORRECTION', 'REJECTED'].includes(exam.status);
+  const canApprove = isAdmin && ['PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED'].includes(exam.status);
 
   return (
     <div className="space-y-6">
@@ -178,17 +241,17 @@ export default function ExaminationDetailPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="px-3 py-1 rounded-full text-xs font-semibold bg-[var(--selected-bg)] text-[var(--accent-primary)]">
-            {exam.status}
+            {exam.status.replace(/_/g, ' ')}
           </span>
 
-          {['DRAFT', 'ALLOCATED', 'RETURNED_FOR_CORRECTION', 'REJECTED'].includes(exam.status) && (
+          {canGenerateSeating && (
             <button
               type="button"
               disabled={Boolean(busyAction)}
               onClick={() =>
                 void runAction('generate', async () => {
                   await api.post(`/examinations/${exam.id}/generate-seating`);
-                  setNotice('Seating regenerated and submitted for administrator approval.');
+                  setNotice('Seating generated and submitted for administrator review.');
                 })
               }
               className="h-9 px-3.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5"
@@ -198,7 +261,7 @@ export default function ExaminationDetailPage() {
             </button>
           )}
 
-          {isAdmin && exam.status === 'PENDING_APPROVAL' && (
+          {canApprove && (
             <button
               type="button"
               disabled={Boolean(busyAction)}
@@ -214,14 +277,14 @@ export default function ExaminationDetailPage() {
             </button>
           )}
 
-          {exam.status === 'APPROVED' && (
+          {isAdmin && exam.status === 'APPROVED' && (
             <button
               type="button"
               disabled={Boolean(busyAction)}
               onClick={() =>
                 void runAction('publish', async () => {
                   await api.post(`/examinations/${exam.id}/publish`);
-                  setNotice('Examination published to Public Student Seat Finder!');
+                  setNotice('Examination publication authorized for students.');
                 })
               }
               className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5"
@@ -265,15 +328,23 @@ export default function ExaminationDetailPage() {
         </div>
       )}
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      {/* Examination Statistics */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3.5">
-          <div className="text-[11px] text-[var(--text-secondary)]">Allocated Students</div>
-          <div className="text-xl font-bold mt-0.5">{exam.allocations.length}</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Mapped / Allocated</div>
+          <div className="text-xl font-bold mt-0.5">
+            {totalMapped} / {totalAllocated}
+          </div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Unallocated: {unallocated}</div>
+        </div>
+        <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3.5">
+          <div className="text-[11px] text-[var(--text-secondary)]">Classroom Capacity</div>
+          <div className="text-xl font-bold mt-0.5">{totalCapacity}</div>
+          <div className="text-[11px] text-[var(--text-secondary)]">Available: {availableSeats}</div>
         </div>
         <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3.5">
           <div className="text-[11px] text-[var(--text-secondary)]">Set A / B / C</div>
-          <div className="text-sm font-semibold mt-1">
+          <div className="text-sm font-semibold mt-1.5">
             {exam.setDistribution?.SET_A ?? 0} / {exam.setDistribution?.SET_B ?? 0} / {exam.setDistribution?.SET_C ?? 0}
           </div>
         </div>
@@ -288,32 +359,38 @@ export default function ExaminationDetailPage() {
         <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3.5">
           <div className="text-[11px] text-[var(--text-secondary)]">Publication</div>
           <div className="text-xs font-semibold mt-1">
-            {exam.publicationConfirmed ? 'Published Window Active' : 'Pending Publication'}
+            {exam.publicationConfirmed ? 'Authorized' : 'Pending Approval'}
+          </div>
+          <div className="text-[11px] text-[var(--text-secondary)]">
+            {formatIstDateTime(exam.publicationTime)}
           </div>
         </div>
       </div>
 
       {/* Tabs + Downloads */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1">
-          <button
-            type="button"
-            onClick={() => setTab('SEATING')}
-            className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition ${
-              tab === 'SEATING' ? 'bg-[var(--accent-primary)] text-white' : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            Seating Matrix
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('ATTENDANCE')}
-            className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition ${
-              tab === 'ATTENDANCE' ? 'bg-[var(--accent-primary)] text-white' : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            Attendance Sheet
-          </button>
+        <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1 gap-1">
+          {(
+            [
+              { id: 'OVERVIEW', label: 'Overview' },
+              { id: 'STUDENTS', label: `Students (${totalAllocated})` },
+              { id: 'SEATING', label: 'Seating Arrangement' },
+              { id: '3D', label: '3D Classroom' },
+              { id: 'ATTENDANCE', label: 'Attendance PDF' },
+              { id: 'ACTIVITY', label: 'Examination Activity' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                tab === t.id ? 'bg-[var(--accent-primary)] text-white' : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -341,140 +418,267 @@ export default function ExaminationDetailPage() {
         </div>
       </div>
 
-      {/* Filters & Table */}
-      <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter Reg. No. or Name..."
-                className="h-9 pl-9 pr-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
-              />
+      {/* Tab Content */}
+      {tab === 'OVERVIEW' && (
+        <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <h3 className="font-semibold text-sm">Examination Information</h3>
+            <div><span className="text-[var(--text-secondary)]">Title:</span> {exam.title}</div>
+            <div><span className="text-[var(--text-secondary)]">Subject:</span> {exam.subjectName} ({exam.subjectCode})</div>
+            <div><span className="text-[var(--text-secondary)]">Unit / Type:</span> {exam.examType.replace(/_/g, ' ')}</div>
+            <div><span className="text-[var(--text-secondary)]">Faculty:</span> {exam.facultyName}</div>
+            <div><span className="text-[var(--text-secondary)]">Sections / Group:</span> {exam.sectionNames?.join(', ')} ({exam.group})</div>
+          </div>
+          <div className="space-y-2">
+            <h3 className="font-semibold text-sm">Schedule &amp; Classroom</h3>
+            <div><span className="text-[var(--text-secondary)]">Exam Start:</span> {formatIstDateTime(exam.startTime)}</div>
+            <div><span className="text-[var(--text-secondary)]">Exam End:</span> {formatIstDateTime(exam.endTime)}</div>
+            <div><span className="text-[var(--text-secondary)]">Publication Time:</span> {formatIstDateTime(exam.publicationTime)}</div>
+            <div><span className="text-[var(--text-secondary)]">Classrooms:</span> {exam.roomNumbers?.join(', ')}</div>
+            {exam.instructions && (
+              <div><span className="text-[var(--text-secondary)]">Instructions:</span> {exam.instructions}</div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === '3D' && (
+        <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 space-y-4">
+          {!target3DAlloc ? (
+            <div className="p-8 text-center text-sm text-[var(--text-secondary)]">
+              Generate seating first to preview the dynamic 3D classroom.
             </div>
-            <select
-              value={roomFilter}
-              onChange={(e) => setRoomFilter(e.target.value)}
-              className="h-9 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
-            >
-              <option value="">All Classrooms</option>
-              {exam.roomNumbers?.map((r) => (
-                <option key={r} value={r}>Room {r}</option>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Box className="w-4 h-4 text-[var(--accent-primary)]" />
+                  Room {target3DRoom.roomNumber} — Seat {target3DAlloc.seatCode} ({target3DAlloc.questionPaperSet.replace('SET_', 'Set ')})
+                </div>
+                <select
+                  value={target3DAlloc.id}
+                  onChange={(e) => setSelected3DStudentId(e.target.value)}
+                  className="h-9 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+                >
+                  {exam.allocations.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.registrationNumber} — {a.studentName} ({a.seatCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Suspense
+                fallback={
+                  <div className="h-[420px] flex items-center justify-center">
+                    <TextShimmer text="Loading 3D classroom..." />
+                  </div>
+                }
+              >
+                <Classroom3DScene
+                  rows={target3DRoom.rows}
+                  benchesPerRow={target3DRoom.benchesPerRow}
+                  chairsPerBench={target3DRoom.chairsPerBench}
+                  targetRow={target3DAlloc.row}
+                  targetBench={target3DAlloc.bench}
+                  targetChair={target3DAlloc.chair}
+                  seatCode={target3DAlloc.seatCode}
+                  questionPaperSet={target3DAlloc.questionPaperSet}
+                />
+              </Suspense>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'ACTIVITY' && (
+        <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-5 space-y-4">
+          <h3 className="text-sm font-semibold">Allocation Versions &amp; Audit Activity</h3>
+          {(exam.versionHistory?.length ?? 0) > 0 && (
+            <div className="space-y-2">
+              {exam.versionHistory!.map((v) => (
+                <div key={v.versionNumber} className="p-3 rounded-xl border border-[var(--border-color)] text-xs flex items-center justify-between">
+                  <span className="font-semibold">
+                    Version #{v.versionNumber} {v.isCurrent ? '(Current)' : ''} • Seed: {v.seed}
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    <Clock className="w-3 h-3 inline mr-1" />
+                    {formatIstDateTime(v.generatedAt)} by {v.generatedBy}
+                  </span>
+                </div>
               ))}
-            </select>
+            </div>
+          )}
+          <div className="space-y-2">
+            {(exam.activityLogs ?? []).length === 0 ? (
+              <div className="text-xs text-[var(--text-secondary)]">No audit events recorded yet.</div>
+            ) : (
+              exam.activityLogs!.map((log) => (
+                <div key={log.id} className="p-2.5 rounded-xl border border-[var(--border-color)]/60 text-xs flex items-center justify-between">
+                  <span className="flex items-center gap-2 font-mono">
+                    <Shield className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    {log.action} ({log.actor?.fullName || log.actorRole})
+                  </span>
+                  <span className="text-[var(--text-secondary)]">{formatIstDateTime(log.createdAt)}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {(tab === 'STUDENTS' || tab === 'SEATING' || tab === 'ATTENDANCE') && (
+        <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter Reg. No. or Name..."
+                  className="h-9 pl-9 pr-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+                />
+              </div>
+              <select
+                value={roomFilter}
+                onChange={(e) => setRoomFilter(e.target.value)}
+                className="h-9 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+              >
+                <option value="">All Classrooms</option>
+                {exam.roomNumbers?.map((r) => (
+                  <option key={r} value={r}>Room {r}</option>
+                ))}
+              </select>
+            </div>
+
+            {tab === 'ATTENDANCE' && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={markAllRemainingPresent}
+                  className="h-9 px-3 rounded-xl border border-[var(--border-color)] text-xs font-medium hover:border-[var(--accent-primary)]"
+                >
+                  Mark Unmarked Present
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleSaveAttendance()}
+                  className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5"
+                >
+                  {busyAction === 'attendance' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save Attendance
+                </button>
+              </div>
+            )}
           </div>
 
-          {tab === 'ATTENDANCE' && (
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={markAllRemainingPresent}
-                className="h-9 px-3 rounded-xl border border-[var(--border-color)] text-xs font-medium hover:border-[var(--accent-primary)]"
-              >
-                Mark Unmarked Present
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(busyAction)}
-                onClick={() => void handleSaveAttendance()}
-                className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold flex items-center gap-1.5"
-              >
-                {busyAction === 'attendance' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Save Attendance
-              </button>
+          {tab === 'SEATING' && target3DAlloc && (
+            <Classroom2DMap
+              rows={target3DRoom.rows}
+              benchesPerRow={target3DRoom.benchesPerRow}
+              chairsPerBench={target3DRoom.chairsPerBench}
+              targetRow={target3DAlloc.row}
+              targetBench={target3DAlloc.bench}
+              targetChair={target3DAlloc.chair}
+              seatCode={target3DAlloc.seatCode}
+            />
+          )}
+
+          {sortedAllocations.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[var(--text-secondary)]">
+              No seating allocations yet. Click <strong>Generate Seating</strong> to allocate seats from the permanent roster.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              {tab === 'ATTENDANCE' ? (
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
+                      <th className="py-2.5 px-3 font-medium">S.No.</th>
+                      <th className="py-2.5 px-3 font-medium">Registration Number</th>
+                      <th className="py-2.5 px-3 font-medium">Student Name</th>
+                      <th className="py-2.5 px-3 font-medium">Set Number</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Attendance Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedAllocations.map((a, idx) => {
+                      const status = effectiveStatus(a);
+                      return (
+                        <tr key={a.id} className="border-b border-[var(--border-color)]/60">
+                          <td className="py-2 px-3 text-xs text-[var(--text-secondary)]">{idx + 1}</td>
+                          <td className="py-2 px-3 font-mono font-semibold text-xs">{a.registrationNumber}</td>
+                          <td className="py-2 px-3 font-medium">{a.studentName}</td>
+                          <td className="py-2 px-3 text-xs">{a.questionPaperSet.replace('SET_', 'Set ')}</td>
+                          <td className="py-2 px-3 text-right">
+                            <div className="inline-flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setAttendanceDraft((prev) => ({ ...prev, [a.id]: 'PRESENT' }))}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1 ${
+                                  status === 'PRESENT'
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'border-[var(--border-color)]'
+                                }`}
+                              >
+                                <UserCheck className="w-3 h-3" /> Present
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setAttendanceDraft((prev) => ({ ...prev, [a.id]: 'ABSENT' }))}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1 ${
+                                  status === 'ABSENT'
+                                    ? 'bg-red-600 text-white border-red-600'
+                                    : 'border-[var(--border-color)]'
+                                }`}
+                              >
+                                <UserX className="w-3 h-3" /> Absent
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
+                      <th className="py-2.5 px-3 font-medium">S.No.</th>
+                      <th className="py-2.5 px-3 font-medium">Registration Number</th>
+                      <th className="py-2.5 px-3 font-medium">Student Name</th>
+                      <th className="py-2.5 px-3 font-medium">Section</th>
+                      <th className="py-2.5 px-3 font-medium">Room</th>
+                      <th className="py-2.5 px-3 font-medium">Seat Code</th>
+                      <th className="py-2.5 px-3 font-medium">Set</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedAllocations.map((a, idx) => (
+                      <tr key={a.id} className="border-b border-[var(--border-color)]/60">
+                        <td className="py-2 px-3 text-xs text-[var(--text-secondary)]">{idx + 1}</td>
+                        <td className="py-2 px-3 font-mono font-semibold text-xs">{a.registrationNumber}</td>
+                        <td className="py-2 px-3">{a.studentName}</td>
+                        <td className="py-2 px-3 text-xs">{a.sectionName}</td>
+                        <td className="py-2 px-3 text-xs">Room {a.roomNumber}</td>
+                        <td className="py-2 px-3 font-mono text-xs">{a.seatCode}</td>
+                        <td className="py-2 px-3">
+                          <span className="px-2 py-0.5 rounded-lg bg-[var(--selected-bg)] text-[var(--accent-primary)] text-xs font-semibold">
+                            {a.questionPaperSet.replace('SET_', 'Set ')}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           )}
         </div>
-
-        <div className="overflow-x-auto">
-          {tab === 'SEATING' ? (
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
-                  <th className="py-2.5 px-3 font-medium">S.No.</th>
-                  <th className="py-2.5 px-3 font-medium">Registration Number</th>
-                  <th className="py-2.5 px-3 font-medium">Student Name</th>
-                  <th className="py-2.5 px-3 font-medium">Section</th>
-                  <th className="py-2.5 px-3 font-medium">Room</th>
-                  <th className="py-2.5 px-3 font-medium">Seat Code</th>
-                  <th className="py-2.5 px-3 font-medium">Set</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedAllocations.map((a, idx) => (
-                  <tr key={a.id} className="border-b border-[var(--border-color)]/60">
-                    <td className="py-2 px-3 text-xs text-[var(--text-secondary)]">{idx + 1}</td>
-                    <td className="py-2 px-3 font-mono font-semibold text-xs">{a.registrationNumber}</td>
-                    <td className="py-2 px-3">{a.studentName}</td>
-                    <td className="py-2 px-3 text-xs">{a.sectionName}</td>
-                    <td className="py-2 px-3 text-xs">Room {a.roomNumber}</td>
-                    <td className="py-2 px-3 font-mono text-xs">{a.seatCode}</td>
-                    <td className="py-2 px-3">
-                      <span className="px-2 py-0.5 rounded-lg bg-[var(--selected-bg)] text-[var(--accent-primary)] text-xs font-semibold">
-                        {a.questionPaperSet.replace('SET_', 'Set ')}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
-                  <th className="py-2.5 px-3 font-medium">S.No.</th>
-                  <th className="py-2.5 px-3 font-medium">Student Name</th>
-                  <th className="py-2.5 px-3 font-medium">Registration Number</th>
-                  <th className="py-2.5 px-3 font-medium">Set Number</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Attendance Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedAllocations.map((a, idx) => {
-                  const status = effectiveStatus(a);
-                  return (
-                    <tr key={a.id} className="border-b border-[var(--border-color)]/60">
-                      <td className="py-2 px-3 text-xs text-[var(--text-secondary)]">{idx + 1}</td>
-                      <td className="py-2 px-3 font-medium">{a.studentName}</td>
-                      <td className="py-2 px-3 font-mono text-xs">{a.registrationNumber}</td>
-                      <td className="py-2 px-3 text-xs">{a.questionPaperSet.replace('SET_', 'Set ')}</td>
-                      <td className="py-2 px-3 text-right">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setAttendanceDraft((prev) => ({ ...prev, [a.id]: 'PRESENT' }))}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1 ${
-                              status === 'PRESENT'
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'border-[var(--border-color)]'
-                            }`}
-                          >
-                            <UserCheck className="w-3 h-3" /> Present
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAttendanceDraft((prev) => ({ ...prev, [a.id]: 'ABSENT' }))}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1 ${
-                              status === 'ABSENT'
-                                ? 'bg-red-600 text-white border-red-600'
-                                : 'border-[var(--border-color)]'
-                            }`}
-                          >
-                            <UserX className="w-3 h-3" /> Absent
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -119,6 +119,112 @@ function generateLocalSeatingForExam(
   exam.updatedAt = new Date().toISOString();
 }
 
+// Helper to normalize Prisma Examination into the unified API shape expected by the frontend
+function serializePrismaExam(exam: any, allocations: any[] = [], versions: any[] = [], activityLogs: any[] = []) {
+  const sections = exam.sections ?? [];
+  const reservations = exam.reservations ?? [];
+  const currentVersion =
+    versions.find((v: any) => v.isCurrent) ??
+    (Array.isArray(exam.allocationVersions) ? exam.allocationVersions.find((v: any) => v.isCurrent) : undefined);
+
+  const studentCountFromSections = sections.reduce(
+    (sum: number, s: any) => sum + (s.studentCountSnapshot ?? 0),
+    0
+  );
+  const classroomCapacity = reservations.reduce(
+    (sum: number, r: any) => sum + (r.classroom?.usableCapacity ?? 0),
+    0
+  );
+  const groups = [...new Set(sections.map((s: any) => s.section?.group).filter(Boolean))];
+  const group =
+    groups.length === 1 ? groups[0] : groups.length > 1 ? 'BOTH' : 'GROUP_A';
+
+  const setDistribution =
+    (currentVersion?.setDistribution as Record<'SET_A' | 'SET_B' | 'SET_C', number>) ?? {
+      SET_A: allocations.filter((a) => a.questionPaperSet === 'SET_A').length,
+      SET_B: allocations.filter((a) => a.questionPaperSet === 'SET_B').length,
+      SET_C: allocations.filter((a) => a.questionPaperSet === 'SET_C').length,
+    };
+
+  return {
+    id: exam.id,
+    cohortId: exam.cohortId,
+    subjectId: exam.subjectId,
+    subjectName: exam.subject?.name ?? '',
+    subjectCode: exam.subject?.code ?? '',
+    title: exam.title,
+    examType: exam.examType,
+    customExamType: exam.customExamType,
+    examDate: exam.examDate,
+    session: exam.session,
+    startTime: exam.startTime,
+    endTime: exam.endTime,
+    publicationTime: exam.publicationTime,
+    visibilityEndTime: exam.visibilityEndTime,
+    status: exam.status,
+    publicationConfirmed: exam.publicationConfirmed,
+    instructions: exam.instructions,
+    rejectionReason: exam.rejectionReason,
+    group,
+    sectionIds: sections.map((s: any) => s.sectionId),
+    sectionNames: sections.map((s: any) => s.section?.name).filter(Boolean),
+    facultyUserId: sections[0]?.facultyUserId ?? exam.createdById,
+    facultyName:
+      [...new Set(sections.map((s: any) => s.facultyNameSnapshot).filter(Boolean))].join(', ') ||
+      'Assigned Faculty',
+    classroomIds: reservations.map((r: any) => r.classroomId),
+    roomNumbers: reservations.map((r: any) => r.classroom?.roomNumber).filter(Boolean),
+    classroomCapacity,
+    classrooms: reservations
+      .map((r: any) => r.classroom)
+      .filter(Boolean)
+      .map((c: any) => ({
+        id: c.id,
+        roomNumber: c.roomNumber,
+        name: c.name,
+        block: c.block,
+        floor: c.floor,
+        rows: c.rows,
+        benchesPerRow: c.benchesPerRow,
+        chairsPerBench: c.chairsPerBench,
+        usableCapacity: c.usableCapacity,
+      })),
+    studentCount: allocations.length > 0 ? allocations.length : studentCountFromSections,
+    mappedStudentCount: studentCountFromSections,
+    setDistribution,
+    mappedStudents: (currentVersion?.studentSnapshot as { students?: unknown[] } | undefined)?.students ?? [],
+    allocations: allocations.map((a: any) => ({
+      id: a.id,
+      examinationId: a.examinationId,
+      studentId: a.studentId,
+      registrationNumber: a.student?.registrationNumber ?? '',
+      studentName: a.student?.fullName ?? '',
+      sectionId: a.sectionId,
+      sectionName: a.section?.name ?? '',
+      classroomId: a.classroomId,
+      roomNumber: a.classroom?.roomNumber ?? '',
+      seatId: a.seatId,
+      row: a.row,
+      bench: a.bench,
+      chair: a.chair,
+      seatCode: a.seatCode,
+      questionPaperSet: a.questionPaperSet,
+      attendanceStatus: a.attendanceStatus ?? 'NOT_MARKED',
+    })),
+    versionHistory: versions.map((v: any) => ({
+      versionNumber: v.versionNumber,
+      generatedAt: v.generatedAt,
+      generatedBy: v.generatedBy?.fullName ?? 'Staff',
+      seed: v.randomSeed,
+      setDistribution: v.setDistribution,
+      isCurrent: v.isCurrent,
+    })),
+    activityLogs,
+    createdAt: exam.createdAt,
+    updatedAt: exam.updatedAt,
+  };
+}
+
 // List examinations
 router.get('/', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {
@@ -138,26 +244,42 @@ router.get('/', async (req: AuthenticatedRequest, res: Response, next: NextFunct
       return sendSuccess(res, list, 'Examinations retrieved');
     }
 
+    const normalizedStatus = status === 'PENDING_APPROVAL' ? 'PENDING_REVIEW' : status;
     const exams = await prisma.examination.findMany({
-      where: status ? { status: status as never } : undefined,
+      where: {
+        ...(normalizedStatus ? { status: normalizedStatus as never } : {}),
+        ...(req.user!.role === 'FACULTY'
+          ? {
+              OR: [
+                { createdById: req.user!.sub },
+                { sections: { some: { facultyUserId: req.user!.sub } } },
+              ],
+            }
+          : {}),
+      },
       include: {
         subject: { select: { id: true, name: true, code: true } },
         cohort: { include: { academicYear: true } },
         sections: { include: { section: { select: { id: true, name: true, group: true } } } },
         reservations: {
           where: { status: 'ACTIVE' },
-          include: { classroom: { select: { id: true, roomNumber: true, name: true } } },
+          include: { classroom: true },
         },
+        allocationVersions: { where: { isCurrent: true } },
       },
       orderBy: { startTime: 'desc' },
     });
-    return sendSuccess(res, exams, 'Examinations retrieved');
+    return sendSuccess(
+      res,
+      exams.map((e) => serializePrismaExam(e)),
+      'Examinations retrieved'
+    );
   } catch (err) {
     next(err);
   }
 });
 
-// Get single examination with allocations & attendance
+// Get single examination with allocations, roster snapshot, capacity & activity
 router.get('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
@@ -174,12 +296,48 @@ router.get('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFu
       where: { id },
       include: {
         subject: true,
+        cohort: { include: { academicYear: true } },
         sections: { include: { section: true } },
-        reservations: { include: { classroom: true } },
+        reservations: { where: { status: 'ACTIVE' }, include: { classroom: true } },
       },
     });
     if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
-    return sendSuccess(res, exam, 'Examination retrieved');
+    if (
+      req.user!.role === 'FACULTY' &&
+      exam.createdById !== req.user!.sub &&
+      !exam.sections.some((s) => s.facultyUserId === req.user!.sub)
+    ) {
+      throw new AppError(403, 'FORBIDDEN', 'You do not have access to this examination.');
+    }
+
+    const [allocations, versions, activityLogs] = await Promise.all([
+      prisma.seatingAllocation.findMany({
+        where: { examinationId: id, allocationVersion: { isCurrent: true } },
+        include: {
+          student: { select: { id: true, registrationNumber: true, fullName: true } },
+          section: { select: { id: true, name: true } },
+          classroom: { select: { id: true, roomNumber: true, name: true } },
+        },
+        orderBy: [{ row: 'asc' }, { bench: 'asc' }, { chair: 'asc' }],
+      }),
+      prisma.allocationVersion.findMany({
+        where: { examinationId: id },
+        include: { generatedBy: { select: { fullName: true } } },
+        orderBy: { versionNumber: 'desc' },
+      }),
+      prisma.auditLog.findMany({
+        where: { entityType: 'Examination', entityId: id },
+        include: { actor: { select: { fullName: true } } },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+      }),
+    ]);
+
+    return sendSuccess(
+      res,
+      serializePrismaExam(exam, allocations, versions, activityLogs),
+      'Examination retrieved'
+    );
   } catch (err) {
     next(err);
   }
@@ -341,17 +499,18 @@ router.post(
       const exam = await createExamination({
         ...req.body,
         createdById: req.user!.sub,
+        createdByRole: req.user!.role,
       });
       await recordAuditLog({
         actorId: req.user!.sub,
         actorRole: req.user!.role,
-        action: 'CREATE_EXAMINATION',
+        action: req.body.generateSeating ? 'CREATE_AND_ALLOCATE_EXAM' : 'CREATE_EXAMINATION',
         entityType: 'Examination',
         entityId: exam?.id,
-        newValues: { title: exam?.title },
+        newValues: { title: exam?.title, status: exam?.status },
         requestId: req.requestId,
       });
-      return sendSuccess(res, exam, 'Examination scheduled successfully', 201);
+      return sendSuccess(res, exam ? serializePrismaExam(exam) : null, 'Examination saved successfully', 201);
     } catch (err) {
       next(err);
     }
@@ -391,7 +550,7 @@ router.post(
         return sendSuccess(res, exam, 'Seating generated and submitted for administrator approval');
       }
 
-      const result = await generateSeatingForExamination(id, req.user!.sub, seed);
+      const result = await generateSeatingForExamination(id, req.user!.sub, seed, req.user!.role);
       await recordAuditLog({
         actorId: req.user!.sub,
         actorRole: req.user!.role,
@@ -401,7 +560,7 @@ router.post(
         newValues: { versionNumber: result.version.versionNumber, totalAllocated: result.totalAllocated },
         requestId: req.requestId,
       });
-      return sendSuccess(res, result, 'Seating generated successfully');
+      return sendSuccess(res, result, 'Seating generated and submitted for administrator review');
     } catch (err) {
       next(err);
     }
@@ -437,11 +596,34 @@ router.post(
         });
         return sendSuccess(res, exam, 'Examination approved by administrator');
       }
+      const existing = await prisma.examination.findUnique({
+        where: { id },
+        include: {
+          seatingAllocations: {
+            where: { allocationVersion: { isCurrent: true } },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
+      if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (existing.seatingAllocations.length === 0) {
+        throw new AppError(400, 'NO_ALLOCATIONS', 'Seating must be generated before administrator approval.');
+      }
       const exam = await prisma.examination.update({
         where: { id },
-        data: { status: 'VERIFIED' },
+        data: { status: 'APPROVED', rejectionReason: null },
       });
-      return sendSuccess(res, exam, 'Examination approved');
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'APPROVE_EXAMINATION',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { status: 'APPROVED' },
+        requestId: req.requestId,
+      });
+      return sendSuccess(res, exam, 'Examination approved by administrator');
     } catch (err) {
       next(err);
     }
@@ -479,17 +661,35 @@ router.post(
         });
         return sendSuccess(res, exam, returnForCorrection ? 'Examination returned for correction' : 'Examination rejected');
       }
-      return sendSuccess(res, null, 'Examination updated');
+      const nextStatus = returnForCorrection ? 'RETURNED_FOR_CORRECTION' : 'REJECTED';
+      const updated = await prisma.examination.update({
+        where: { id },
+        data: { status: nextStatus, rejectionReason: reason },
+      });
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: returnForCorrection ? 'RETURN_EXAMINATION' : 'REJECT_EXAMINATION',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { status: nextStatus, reason },
+        requestId: req.requestId,
+      });
+      return sendSuccess(
+        res,
+        updated,
+        returnForCorrection ? 'Examination returned for correction' : 'Examination rejected'
+      );
     } catch (err) {
       next(err);
     }
   }
 );
 
-// Publish to Students (requires APPROVED status)
+// Publish to Students (requires APPROVED status — Administrator authorizes publication)
 router.post(
   '/:id/publish',
-  authorize('ADMIN', 'FACULTY'),
+  authorize('ADMIN'),
   async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
@@ -528,7 +728,70 @@ router.post(
         });
         return sendSuccess(res, exam, `Examination ${exam.status === 'PUBLISHED' ? 'published to students' : 'scheduled for publication'}`);
       }
-      return sendSuccess(res, null, 'Publication confirmed');
+      const existing = await prisma.examination.findUnique({
+        where: { id },
+        include: {
+          seatingAllocations: {
+            where: { allocationVersion: { isCurrent: true } },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
+      if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (existing.status !== 'APPROVED' && existing.status !== 'VERIFIED') {
+        throw new AppError(
+          400,
+          'APPROVAL_REQUIRED',
+          'Administrator approval is required before publishing to students.'
+        );
+      }
+      if (existing.seatingAllocations.length === 0) {
+        throw new AppError(400, 'NO_ALLOCATIONS', 'Seating must be allocated before publication.');
+      }
+      const now = new Date();
+      if (now > existing.visibilityEndTime) {
+        throw new AppError(
+          400,
+          'VISIBILITY_EXPIRED',
+          'The student visibility window for this examination has already closed.'
+        );
+      }
+      const nextStatus = existing.publicationTime <= now ? 'PUBLISHED' : 'PUBLICATION_SCHEDULED';
+      const updated = await prisma.$transaction(async (tx) => {
+        const exam = await tx.examination.update({
+          where: { id },
+          data: {
+            publicationConfirmed: true,
+            status: nextStatus,
+          },
+        });
+        await tx.publicationJob.create({
+          data: {
+            examinationId: id,
+            scheduledFor: existing.publicationTime,
+            status: nextStatus === 'PUBLISHED' ? 'COMPLETED' : 'PENDING',
+            executedAt: nextStatus === 'PUBLISHED' ? now : null,
+          },
+        });
+        return exam;
+      });
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'PUBLISH_EXAMINATION',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { status: nextStatus, publicationConfirmed: true },
+        requestId: req.requestId,
+      });
+      return sendSuccess(
+        res,
+        updated,
+        nextStatus === 'PUBLISHED'
+          ? 'Examination published to students'
+          : 'Examination scheduled for publication'
+      );
     } catch (err) {
       next(err);
     }
@@ -571,7 +834,38 @@ router.patch(
         });
         return sendSuccess(res, exam.allocations, 'Attendance updated successfully');
       }
-      return sendSuccess(res, null, 'Attendance updated');
+      const exam = await prisma.examination.findUnique({
+        where: { id },
+        include: { sections: true },
+      });
+      if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (
+        req.user!.role === 'FACULTY' &&
+        exam.createdById !== req.user!.sub &&
+        !exam.sections.some((s) => s.facultyUserId === req.user!.sub)
+      ) {
+        throw new AppError(403, 'FORBIDDEN', 'Unauthorized attendance modification.');
+      }
+
+      await prisma.$transaction(async (tx) => {
+        for (const u of updates) {
+          await tx.seatingAllocation.updateMany({
+            where: { id: u.allocationId, examinationId: id },
+            data: { attendanceStatus: u.status },
+          });
+        }
+      });
+
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'UPDATE_ATTENDANCE',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { updatedCount: updates.length },
+        requestId: req.requestId,
+      });
+      return sendSuccess(res, null, 'Attendance updated successfully');
     } catch (err) {
       next(err);
     }
@@ -664,9 +958,138 @@ router.delete(
         }
         store.examinations = store.examinations.filter((e) => e.id !== id);
         saveLocalStore(store);
-        return sendSuccess(res, null, 'Examination deleted');
+        const existing = await prisma.examination.findUnique({
+        where: { id },
+        include: { sections: true },
+      });
+      if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (req.user!.role === 'FACULTY' && existing.createdById !== req.user!.sub) {
+        throw new AppError(403, 'FORBIDDEN', 'Unauthorized deletion.');
       }
+      if (!['DRAFT', 'REJECTED', 'RETURNED_FOR_CORRECTION'].includes(existing.status)) {
+        throw new AppError(400, 'CANNOT_DELETE', 'Only draft or rejected examinations can be deleted.');
+      }
+      await prisma.examination.delete({ where: { id } });
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'DELETE_EXAMINATION',
+        entityType: 'Examination',
+        entityId: id,
+        requestId: req.requestId,
+      });
       return sendSuccess(res, null, 'Examination deleted');
+      }
+      const existing = await prisma.examination.findUnique({
+        where: { id },
+        include: { sections: true },
+      });
+      if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (req.user!.role === 'FACULTY' && existing.createdById !== req.user!.sub) {
+        throw new AppError(403, 'FORBIDDEN', 'Unauthorized deletion.');
+      }
+      if (!['DRAFT', 'REJECTED', 'RETURNED_FOR_CORRECTION'].includes(existing.status)) {
+        throw new AppError(400, 'CANNOT_DELETE', 'Only draft or rejected examinations can be deleted.');
+      }
+      await prisma.examination.delete({ where: { id } });
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'DELETE_EXAMINATION',
+        entityType: 'Examination',
+        entityId: id,
+        requestId: req.requestId,
+      });
+      return sendSuccess(res, null, 'Examination deleted');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Edit examination schedule / publication time / instructions
+router.patch(
+  '/:id',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const { examDate, startTime, endTime, publicationTime, instructions } = req.body as {
+        examDate?: string;
+        startTime?: string;
+        endTime?: string;
+        publicationTime?: string;
+        instructions?: string;
+      };
+
+      if (isDevFixtureMode()) {
+        const store = getLocalStore();
+        const exam = store.examinations.find((e) => e.id === id);
+        if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+        if (req.user!.role === 'FACULTY' && exam.facultyUserId !== req.user!.sub && exam.createdById !== req.user!.sub) {
+          throw new AppError(403, 'FORBIDDEN', 'Unauthorized edit.');
+        }
+        if (['ONGOING', 'COMPLETED', 'CANCELLED'].includes(exam.status)) {
+          throw new AppError(400, 'EXAM_LOCKED', 'Cannot edit an ongoing, completed, or cancelled examination.');
+        }
+        if (examDate) exam.examDate = examDate;
+        if (startTime) exam.startTime = new Date(startTime).toISOString();
+        if (endTime) exam.endTime = new Date(endTime).toISOString();
+        if (publicationTime) exam.publicationTime = new Date(publicationTime).toISOString();
+        if (instructions !== undefined) exam.instructions = instructions;
+        exam.updatedAt = new Date().toISOString();
+        saveLocalStore(store);
+        return sendSuccess(res, exam, 'Examination updated');
+      }
+
+      const existing = await prisma.examination.findUnique({
+        where: { id },
+        include: { sections: true },
+      });
+      if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (
+        req.user!.role === 'FACULTY' &&
+        existing.createdById !== req.user!.sub &&
+        !existing.sections.some((s) => s.facultyUserId === req.user!.sub)
+      ) {
+        throw new AppError(403, 'FORBIDDEN', 'Unauthorized edit.');
+      }
+      if (['ONGOING', 'COMPLETED', 'CANCELLED'].includes(existing.status)) {
+        throw new AppError(400, 'EXAM_LOCKED', 'Cannot edit an ongoing, completed, or cancelled examination.');
+      }
+
+      const nextStart = startTime ? new Date(startTime) : existing.startTime;
+      const nextEnd = endTime ? new Date(endTime) : existing.endTime;
+      if (nextEnd <= nextStart) {
+        throw new AppError(400, 'INVALID_TIME_RANGE', 'End time must be after start time.');
+      }
+      const nextPub = publicationTime ? new Date(publicationTime) : existing.publicationTime;
+      if (nextPub >= nextStart) {
+        throw new AppError(400, 'INVALID_PUBLICATION_TIME', 'Publication time must be before examination start.');
+      }
+      const nextVisEnd = new Date(nextStart.getTime() + 10 * 60 * 1000);
+
+      const updated = await prisma.examination.update({
+        where: { id },
+        data: {
+          ...(examDate ? { examDate: new Date(examDate) } : {}),
+          startTime: nextStart,
+          endTime: nextEnd,
+          publicationTime: nextPub,
+          visibilityEndTime: nextVisEnd,
+          ...(instructions !== undefined ? { instructions } : {}),
+        },
+      });
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'UPDATE_EXAMINATION',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { startTime: nextStart, endTime: nextEnd, publicationTime: nextPub },
+        requestId: req.requestId,
+      });
+      return sendSuccess(res, updated, 'Examination updated');
     } catch (err) {
       next(err);
     }

@@ -182,11 +182,11 @@ export function generateAttendancePdf(
       doc.y = metaTop + 50;
     };
 
-    // Exact 5 required columns (no Department, Group, Row, Bench or Chair columns)
+    // Exact 5 required columns: S.No., Registration Number, Student Name, Set Number, Student Signature
     const cols = {
       sno: { x: 36, w: 36 },
-      name: { x: 72, w: 204 },
-      reg: { x: 276, w: 120 },
+      reg: { x: 72, w: 118 },
+      name: { x: 190, w: 206 },
       set: { x: 396, w: 56 },
       sig: { x: 452, w: 107 },
     };
@@ -200,13 +200,13 @@ export function generateAttendancePdf(
 
       doc.fillColor('#000000').fontSize(8.5).font('Helvetica-Bold');
       doc.text('S.No.', cols.sno.x + 2, y + 6, { width: cols.sno.w - 4, align: 'center' });
-      doc.text('Student Name', cols.name.x + 6, y + 6, { width: cols.name.w - 10 });
       doc.text('Registration Number', cols.reg.x + 6, y + 6, { width: cols.reg.w - 10 });
+      doc.text('Student Name', cols.name.x + 6, y + 6, { width: cols.name.w - 10 });
       doc.text('Set Number', cols.set.x + 2, y + 6, { width: cols.set.w - 4, align: 'center' });
-      doc.text('Signature', cols.sig.x + 2, y + 6, { width: cols.sig.w - 4, align: 'center' });
+      doc.text('Student Signature', cols.sig.x + 2, y + 6, { width: cols.sig.w - 4, align: 'center' });
 
       // Column dividers
-      [cols.name.x, cols.reg.x, cols.set.x, cols.sig.x].forEach((xPos) => {
+      [cols.reg.x, cols.name.x, cols.set.x, cols.sig.x].forEach((xPos) => {
         doc.moveTo(xPos, y).lineTo(xPos, y + 20).strokeColor('#000000').stroke();
       });
     };
@@ -235,7 +235,7 @@ export function generateAttendancePdf(
         .rect(36, y, 523, rowHeight)
         .stroke();
 
-      [cols.name.x, cols.reg.x, cols.set.x, cols.sig.x].forEach((xPos) => {
+      [cols.reg.x, cols.name.x, cols.set.x, cols.sig.x].forEach((xPos) => {
         doc.moveTo(xPos, y).lineTo(xPos, y + rowHeight).strokeColor('#333333').stroke();
       });
 
@@ -246,11 +246,11 @@ export function generateAttendancePdf(
         align: 'center',
       });
       // Never truncate student names or registration numbers
-      doc.text(item.studentName, cols.name.x + 6, y + 5, {
-        width: cols.name.w - 12,
-      });
       doc.font('Helvetica-Bold').text(item.registrationNumber, cols.reg.x + 6, textY, {
         width: cols.reg.w - 10,
+      });
+      doc.font('Helvetica').text(item.studentName, cols.name.x + 6, y + 5, {
+        width: cols.name.w - 12,
       });
       doc.font('Helvetica-Bold').text(item.questionPaperSet.replace('SET_', ''), cols.set.x + 2, textY, {
         width: cols.set.w - 4,

@@ -115,22 +115,22 @@ function normalizeHeaderKey(raw: string): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
-function normalizeRegNo(val: string): string {
+export function normalizeRegNo(val: string): string {
   return val.trim().toUpperCase().replace(/\s+/g, '');
 }
 
-function normalizeName(val: string): string {
+export function normalizeName(val: string): string {
   return val.trim().replace(/\s+/g, ' ');
 }
 
-function isLikelyRegNo(val: string): boolean {
+export function isLikelyRegNo(val: string): boolean {
   const norm = normalizeRegNo(val);
   if (norm.length < 7 || norm.length > 16) return false;
   if (resolveStudentGroup(norm)) return true;
   return /^[0-9]{2}[A-Z0-9]{4,12}$/.test(norm) && /[A-Z]/.test(norm) && /\d/.test(norm);
 }
 
-function isLikelyPersonName(val: string): boolean {
+export function isLikelyPersonName(val: string): boolean {
   const cleaned = normalizeName(val);
   if (cleaned.length < 2) return false;
   if (/^\d+$/.test(cleaned)) return false;
@@ -489,6 +489,33 @@ export async function parseStudentFile(
             : !fullName
               ? 'Missing student name'
               : 'Registration number or name is too short',
+        });
+        return;
+      }
+
+      if (!isLikelyRegNo(regNo) && isLikelyRegNo(fullName)) {
+        invalidRows.push({
+          rowNumber,
+          raw: { regNo: regRaw, fullName: nameRaw },
+          reason: 'Registration number and student name appear swapped',
+        });
+        return;
+      }
+
+      if (!isLikelyRegNo(regNo)) {
+        invalidRows.push({
+          rowNumber,
+          raw: { regNo: regRaw, fullName: nameRaw },
+          reason: 'Invalid registration number format (names or text cannot be used as registration numbers)',
+        });
+        return;
+      }
+
+      if (!isLikelyPersonName(fullName)) {
+        invalidRows.push({
+          rowNumber,
+          raw: { regNo: regRaw, fullName: nameRaw },
+          reason: 'Invalid student name (registration numbers or codes cannot be used as student names)',
         });
         return;
       }

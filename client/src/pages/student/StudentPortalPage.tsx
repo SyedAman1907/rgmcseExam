@@ -121,6 +121,24 @@ export default function StudentPortalPage() {
           </div>
         )}
 
+        {result?.state === 'EXAM_CANCELLED' && (
+          <div className="p-8 rounded-2xl border border-red-500/30 bg-red-500/5 space-y-2 shadow-xs">
+            <h2 className="text-xl font-semibold text-red-600 dark:text-red-400">
+              Examination Cancelled
+            </h2>
+            <p className="text-sm text-[var(--text-secondary)]">
+              The upcoming examination ({result.subject?.name} • {result.subject?.code}) for{' '}
+              <span className="font-mono font-semibold text-[var(--text-primary)]">
+                {result.registrationNumber}
+              </span>{' '}
+              has been cancelled.
+            </p>
+            {result.cancelReason && (
+              <p className="text-xs text-[var(--text-secondary)]">Reason: {result.cancelReason}</p>
+            )}
+          </div>
+        )}
+
         {result?.state === 'NO_EXAM_SCHEDULED' && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-center space-y-2 shadow-xs">
             <h2 className="text-xl font-semibold text-[var(--text-primary)]">You're all clear!</h2>

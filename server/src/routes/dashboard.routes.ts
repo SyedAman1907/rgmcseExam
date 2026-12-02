@@ -57,20 +57,28 @@ router.get('/dashboard', authorize('ADMIN'), async (_req, res: Response, next: N
 
     const [
       totalStudents,
+      groupAStudents,
+      groupBStudents,
       totalFaculty,
       totalSubjects,
+      totalMappings,
       totalClassrooms,
       usableSeatsAgg,
       todaysExaminations,
       upcomingExaminations,
+      pendingApprovals,
       publishedExaminations,
       ongoingExaminations,
       completedExaminations,
+      cancelledExaminations,
       recentAuditLogs,
     ] = await Promise.all([
       prisma.student.count({ where: { isActive: true } }),
+      prisma.studentEnrollment.count({ where: { group: 'GROUP_A', student: { isActive: true } } }),
+      prisma.studentEnrollment.count({ where: { group: 'GROUP_B', student: { isActive: true } } }),
       prisma.user.count({ where: { role: 'FACULTY', isActive: true } }),
       prisma.subject.count({ where: { isActive: true } }),
+      prisma.facultySubjectMapping.count({ where: { isActive: true } }),
       prisma.classroom.count({ where: { isActive: true } }),
       prisma.classroom.aggregate({
         where: { isActive: true },
@@ -82,9 +90,11 @@ router.get('/dashboard', authorize('ADMIN'), async (_req, res: Response, next: N
       prisma.examination.count({
         where: { startTime: { gt: now }, status: { notIn: ['CANCELLED', 'COMPLETED'] } },
       }),
+      prisma.examination.count({ where: { status: { in: ['PENDING_REVIEW', 'ALLOCATED'] } } }),
       prisma.examination.count({ where: { status: 'PUBLISHED' } }),
       prisma.examination.count({ where: { status: 'ONGOING' } }),
       prisma.examination.count({ where: { status: 'COMPLETED' } }),
+      prisma.examination.count({ where: { status: 'CANCELLED' } }),
       prisma.auditLog.findMany({
         take: 10,
         orderBy: { createdAt: 'desc' },
@@ -95,6 +105,7 @@ router.get('/dashboard', authorize('ADMIN'), async (_req, res: Response, next: N
           actorRole: true,
           status: true,
           createdAt: true,
+          actor: { select: { fullName: true } },
         },
       }),
     ]);
@@ -105,18 +116,25 @@ router.get('/dashboard', authorize('ADMIN'), async (_req, res: Response, next: N
         devMode: false,
         metrics: {
           totalStudents,
+          groupAStudents,
+          groupBStudents,
           totalFaculty,
           totalSubjects,
+          totalMappings,
           totalClassrooms,
           totalUsableSeats: usableSeatsAgg._sum.usableCapacity ?? 0,
           todaysExaminations,
           upcomingExaminations,
-          pendingApprovals: 0,
+          pendingApprovals,
           publishedExaminations,
           ongoingExaminations,
           completedExaminations,
+          cancelledExaminations,
         },
-        recentAuditLogs,
+        recentAuditLogs: recentAuditLogs.map((l) => ({
+          ...l,
+          actorName: l.actor?.fullName ?? 'System',
+        })),
       },
       'Dashboard metrics retrieved'
     );
@@ -141,8 +159,16 @@ router.get('/timetable', async (req: AuthenticatedRequest, res: Response, next: 
     const cohortId = req.query.cohortId as string | undefined;
     const exams = await prisma.examination.findMany({
       where: {
-        status: { not: 'CANCELLED' },
+        status: { notIn: ['CANCELLED', 'REJECTED'] },
         ...(cohortId ? { cohortId } : {}),
+        ...(req.user!.role === 'FACULTY'
+          ? {
+              OR: [
+                { createdById: req.user!.sub },
+                { sections: { some: { facultyUserId: req.user!.sub } } },
+              ],
+            }
+          : {}),
       },
       include: {
         subject: { select: { name: true, code: true } },
@@ -155,7 +181,18 @@ router.get('/timetable', async (req: AuthenticatedRequest, res: Response, next: 
       },
       orderBy: { startTime: 'asc' },
     });
-    return sendSuccess(res, exams, 'Timetable retrieved');
+    return sendSuccess(
+      res,
+      exams.map((e) => ({
+        ...e,
+        subjectName: e.subject.name,
+        subjectCode: e.subject.code,
+        sectionNames: e.sections.map((s) => s.section.name),
+        roomNumbers: e.reservations.map((r) => r.classroom.roomNumber),
+        studentCount: e.sections.reduce((sum, s) => sum + s.studentCountSnapshot, 0),
+      })),
+      'Timetable retrieved'
+    );
   } catch (err) {
     next(err);
   }
@@ -195,7 +232,16 @@ router.get('/audit-logs', authorize('ADMIN'), async (req, res: Response, next: N
 
     return sendSuccess(
       res,
-      { items, total, page, limit, totalPages: Math.ceil(total / limit) },
+      {
+        items: items.map((l) => ({
+          ...l,
+          actorName: l.actor?.fullName ?? 'System',
+        })),
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
       'Audit logs retrieved'
     );
   } catch (err) {
@@ -223,10 +269,22 @@ router.get('/settings/test-data/preview', authorize('ADMIN'), async (_req, res: 
         'Test data preview retrieved'
       );
     }
+    const [testExams, testStudents, testRosterMemberships, testAllocations] = await Promise.all([
+      prisma.examination.count({ where: { isTestRecord: true } }),
+      prisma.student.count({ where: { isTestRecord: true } }),
+      prisma.rosterMembership.count({ where: { isTestRecord: true } }),
+      prisma.seatingAllocation.count({ where: { examination: { isTestRecord: true } } }),
+    ]);
+
     return sendSuccess(
       res,
-      { testExaminations: 0, testAllocations: 0, testStudents: 0, testRosterMemberships: 0 },
-      'No tagged test records found in production'
+      {
+        testExaminations: testExams,
+        testAllocations,
+        testStudents,
+        testRosterMemberships,
+      },
+      'Test data preview retrieved'
     );
   } catch (err) {
     next(err);
@@ -273,7 +331,41 @@ router.post('/settings/test-data/clear', authorize('ADMIN'), async (req: Authent
       );
     }
 
-    throw new AppError(403, 'PRODUCTION_PROTECTED', 'Bulk test data deletion is restricted in production.');
+    const admin = await prisma.user.findUnique({ where: { id: req.user!.sub } });
+    if (!admin || admin.role !== 'ADMIN' || !(await bcrypt.compare(password, admin.passwordHash))) {
+      throw new AppError(401, 'INVALID_PASSWORD', 'Administrator password verification failed.');
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const removedExams = await tx.examination.deleteMany({ where: { isTestRecord: true } });
+      const removedMemberships = await tx.rosterMembership.deleteMany({
+        where: { OR: [{ isTestRecord: true }, { student: { isTestRecord: true } }] },
+      });
+      await tx.studentEnrollment.deleteMany({ where: { student: { isTestRecord: true } } });
+      const removedStudents = await tx.student.deleteMany({ where: { isTestRecord: true } });
+      return {
+        removedExams: removedExams.count,
+        removedStudents: removedStudents.count,
+        removedMemberships: removedMemberships.count,
+      };
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        actorId: admin.id,
+        actorRole: admin.role,
+        action: 'CLEAR_TEST_DATA',
+        entityType: 'System',
+        newValues: result,
+        requestId: req.requestId,
+      },
+    });
+
+    return sendSuccess(
+      res,
+      result,
+      'Tagged test data cleared successfully. Official records preserved.'
+    );
   } catch (err) {
     next(err);
   }
