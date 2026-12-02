@@ -5,6 +5,7 @@ import { sendSuccess } from '../utils/apiResponse.js';
 import { createClassroomWithSeats, checkClassroomAvailability } from '../services/classroom.service.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import {
   getLocalStore,
@@ -135,6 +136,7 @@ router.post(
         newValues: classroom,
         requestId: req.requestId,
       });
+      void publishRealtimeEvent('classroom.updated', { entityId: classroom?.id });
       return sendSuccess(res, classroom, 'Classroom created with physical seats', 201);
     } catch (err) {
       next(err);
@@ -187,6 +189,7 @@ router.patch(
         });
         return sendSuccess(res, room, 'Classroom updated successfully');
       }
+      void publishRealtimeEvent('classroom.updated', { entityId: id });
       return sendSuccess(res, null, 'Classroom updated');
     } catch (err) {
       next(err);
@@ -207,9 +210,11 @@ router.delete(
         if (!room) throw new AppError(404, 'CLASSROOM_NOT_FOUND', 'Classroom not found.');
         room.isActive = false;
         saveLocalStore(store);
-        return sendSuccess(res, null, 'Classroom deactivated');
+        void publishRealtimeEvent('classroom.updated', { entityId: id });
+      return sendSuccess(res, null, 'Classroom deactivated');
       }
       await prisma.classroom.update({ where: { id }, data: { isActive: false } });
+      void publishRealtimeEvent('classroom.updated', { entityId: id });
       return sendSuccess(res, null, 'Classroom deactivated');
     } catch (err) {
       next(err);

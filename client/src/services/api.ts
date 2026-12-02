@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { useAuthStore } from '../stores/authStore';
 
-const API_URL =
+export const API_URL =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.PROD ? '/api/v1' : 'http://localhost:5000/api/v1');
 

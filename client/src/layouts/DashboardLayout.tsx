@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 import { api } from '../services/api';
+import { useStaffRealtimeSync } from '../hooks/useRealtimeSync';
 import { InstitutionalHeader } from '../components/InstitutionalHeader';
 import { GlobalFooter } from '../components/GlobalFooter';
 
@@ -34,6 +35,7 @@ interface NavItem {
 }
 
 export function DashboardLayout() {
+  useStaffRealtimeSync();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const { user, clearAuth, isDark, toggleTheme } = useAuthStore();

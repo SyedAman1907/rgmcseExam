@@ -6,6 +6,7 @@ import { sendSuccess } from '../utils/apiResponse.js';
 import { createExamination, generateSeatingForExamination } from '../services/examination.service.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import {
   getLocalStore,
@@ -510,7 +511,12 @@ router.post(
         newValues: { title: exam?.title, status: exam?.status },
         requestId: req.requestId,
       });
-      return sendSuccess(res, exam ? serializePrismaExam(exam) : null, 'Examination saved successfully', 201);
+      const serialized = exam ? serializePrismaExam(exam) : null;
+      void publishRealtimeEvent('examination.created', { entityId: exam?.id, facultyUserId: serialized?.facultyUserId });
+      if (req.body.generateSeating) {
+        void publishRealtimeEvent('seating.generated', { entityId: exam?.id, facultyUserId: serialized?.facultyUserId });
+      }
+      return sendSuccess(res, serialized, 'Examination saved successfully', 201);
     } catch (err) {
       next(err);
     }
@@ -560,6 +566,7 @@ router.post(
         newValues: { versionNumber: result.version.versionNumber, totalAllocated: result.totalAllocated },
         requestId: req.requestId,
       });
+      void publishRealtimeEvent('seating.generated', { entityId: id });
       return sendSuccess(res, result, 'Seating generated and submitted for administrator review');
     } catch (err) {
       next(err);
@@ -594,7 +601,8 @@ router.post(
           entityId: id,
           details: exam.title,
         });
-        return sendSuccess(res, exam, 'Examination approved by administrator');
+        void publishRealtimeEvent('examination.approved', { entityId: id });
+      return sendSuccess(res, exam, 'Examination approved by administrator');
       }
       const existing = await prisma.examination.findUnique({
         where: { id },
@@ -623,6 +631,7 @@ router.post(
         newValues: { status: 'APPROVED' },
         requestId: req.requestId,
       });
+      void publishRealtimeEvent('examination.approved', { entityId: id });
       return sendSuccess(res, exam, 'Examination approved by administrator');
     } catch (err) {
       next(err);
@@ -675,6 +684,7 @@ router.post(
         newValues: { status: nextStatus, reason },
         requestId: req.requestId,
       });
+      void publishRealtimeEvent('examination.updated', { entityId: id });
       return sendSuccess(
         res,
         updated,
@@ -785,6 +795,10 @@ router.post(
         newValues: { status: nextStatus, publicationConfirmed: true },
         requestId: req.requestId,
       });
+      void publishRealtimeEvent(
+        nextStatus === 'PUBLISHED' ? 'examination.published' : 'examination.updated',
+        { entityId: id }
+      );
       return sendSuccess(
         res,
         updated,
@@ -865,6 +879,7 @@ router.patch(
         newValues: { updatedCount: updates.length },
         requestId: req.requestId,
       });
+      void publishRealtimeEvent('attendance.updated', { entityId: id });
       return sendSuccess(res, null, 'Attendance updated successfully');
     } catch (err) {
       next(err);
@@ -932,6 +947,7 @@ router.post(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('examination.cancelled', { entityId: id });
       return sendSuccess(res, updated, 'Examination cancelled and reservations released');
     } catch (err) {
       next(err);
@@ -1089,6 +1105,7 @@ router.patch(
         newValues: { startTime: nextStart, endTime: nextEnd, publicationTime: nextPub },
         requestId: req.requestId,
       });
+      void publishRealtimeEvent('examination.updated', { entityId: id });
       return sendSuccess(res, updated, 'Examination updated');
     } catch (err) {
       next(err);

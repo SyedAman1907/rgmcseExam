@@ -9,6 +9,7 @@ import {
   createSectionSchema,
 } from '../validators/academic.validator.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -80,6 +81,7 @@ router.post(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('academic.updated', { entityId: year.id });
       return sendSuccess(res, year, 'Academic year created', 201);
     } catch (err) {
       next(err);
@@ -110,6 +112,7 @@ router.patch(
         where: { id },
         data: req.body,
       });
+      void publishRealtimeEvent('academic.updated', { entityId: id });
       return sendSuccess(res, updated, 'Academic year updated');
     } catch (err) {
       next(err);
@@ -172,6 +175,7 @@ router.post(
         data: body,
         include: { academicYear: true },
       });
+      void publishRealtimeEvent('academic.updated', { entityId: cohort.id });
       return sendSuccess(res, cohort, 'Academic cohort created', 201);
     } catch (err) {
       next(err);
@@ -223,6 +227,7 @@ router.post(
         return sendSuccess(res, created, 'Section created', 201);
       }
       const section = await prisma.section.create({ data: body });
+      void publishRealtimeEvent('academic.updated', { entityId: section.id });
       return sendSuccess(res, section, 'Section created', 201);
     } catch (err) {
       next(err);

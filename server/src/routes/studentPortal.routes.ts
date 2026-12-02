@@ -11,10 +11,30 @@ const router = Router();
 
 const studentLookupLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 60,
+  max: 1500,
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+const lookupCache = new Map<string, { data: unknown; message: string; expiresAt: number }>();
+
+function getCachedLookup(regNo: string) {
+  const entry = lookupCache.get(regNo);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    lookupCache.delete(regNo);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedLookup(regNo: string, data: unknown, message: string) {
+  if (lookupCache.size > 2000) {
+    const first = lookupCache.keys().next().value;
+    if (first) lookupCache.delete(first);
+  }
+  lookupCache.set(regNo, { data, message, expiresAt: Date.now() + 3000 });
+}
 
 router.use(studentLookupLimiter);
 
@@ -138,6 +158,11 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       );
     }
 
+    const cached = getCachedLookup(regNo);
+    if (cached) {
+      return sendSuccess(res, cached.data, cached.message);
+    }
+
     const student = await prisma.student.findUnique({
       where: { registrationNumber: regNo },
       select: { id: true, registrationNumber: true, fullName: true, isActive: true },
@@ -246,34 +271,32 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
 
     const examSection = exam.sections.find((s) => s.sectionId === allocation.sectionId);
 
-    return sendSuccess(
-      res,
-      {
-        state: 'SEATING_AVAILABLE',
-        registrationNumber: regNo,
-        studentName: student.fullName,
-        examination: {
-          id: exam.id,
-          title: exam.title,
-          examType: exam.examType,
-          examDate: exam.examDate,
-          startTime: exam.startTime,
-          endTime: exam.endTime,
-          subject: exam.subject,
-          facultyName: examSection?.facultyNameSnapshot ?? 'Assigned Faculty',
-          section: allocation.section.name,
-        },
-        seat: {
-          classroom: allocation.classroom,
-          row: allocation.row,
-          bench: allocation.bench,
-          chair: allocation.chair,
-          seatCode: allocation.seatCode,
-          questionPaperSet: allocation.questionPaperSet,
-        },
+    const responsePayload = {
+      state: 'SEATING_AVAILABLE',
+      registrationNumber: regNo,
+      studentName: student.fullName,
+      examination: {
+        id: exam.id,
+        title: exam.title,
+        examType: exam.examType,
+        examDate: exam.examDate,
+        startTime: exam.startTime,
+        endTime: exam.endTime,
+        subject: exam.subject,
+        facultyName: examSection?.facultyNameSnapshot ?? 'Assigned Faculty',
+        section: allocation.section.name,
       },
-      'Seat allocation retrieved'
-    );
+      seat: {
+        classroom: allocation.classroom,
+        row: allocation.row,
+        bench: allocation.bench,
+        chair: allocation.chair,
+        seatCode: allocation.seatCode,
+        questionPaperSet: allocation.questionPaperSet,
+      },
+    };
+    setCachedLookup(regNo, responsePayload, 'Seat allocation retrieved');
+    return sendSuccess(res, responsePayload, 'Seat allocation retrieved');
   } catch (err) {
     next(err);
   }

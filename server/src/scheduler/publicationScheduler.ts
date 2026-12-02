@@ -3,6 +3,7 @@ import { prisma } from '../config/prisma.js';
 import { logger } from '../config/logger.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore } from '../config/localStore.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 
 const INSTANCE_ID = crypto.randomUUID();
 const LOCK_KEY = 'EXAM_PUBLICATION_SCHEDULER';
@@ -69,10 +70,11 @@ export async function runSchedulerTick(): Promise<void> {
         }),
       ]);
       logger.info({ examinationId: exam.id }, 'Scheduler published examination');
+      void publishRealtimeEvent('examination.published', { entityId: exam.id });
     }
 
     // 2. Mark PUBLISHED examinations as ONGOING at startTime
-    await prisma.examination.updateMany({
+    const started = await prisma.examination.updateMany({
       where: {
         status: 'PUBLISHED',
         startTime: { lte: now },
@@ -80,15 +82,21 @@ export async function runSchedulerTick(): Promise<void> {
       },
       data: { status: 'ONGOING' },
     });
+    if (started.count > 0) {
+      void publishRealtimeEvent('examination.started');
+    }
 
     // 3. Mark ONGOING or PUBLISHED examinations as COMPLETED at endTime
-    await prisma.examination.updateMany({
+    const completed = await prisma.examination.updateMany({
       where: {
         status: { in: ['PUBLISHED', 'ONGOING'] },
         endTime: { lte: now },
       },
       data: { status: 'COMPLETED' },
     });
+    if (completed.count > 0) {
+      void publishRealtimeEvent('examination.completed');
+    }
   } catch (err) {
     logger.error({ err }, 'Error in publication scheduler tick');
   }

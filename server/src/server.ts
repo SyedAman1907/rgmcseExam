@@ -8,6 +8,10 @@ import {
   startPublicationScheduler,
   stopPublicationScheduler,
 } from './scheduler/publicationScheduler.js';
+import {
+  startRealtimeService,
+  stopRealtimeService,
+} from './services/realtime.service.js';
 
 const app = createApp();
 
@@ -22,6 +26,7 @@ const server = app.listen(env.PORT, '0.0.0.0', () => {
   );
   if (env.NODE_ENV !== 'test') {
     startPublicationScheduler();
+    startRealtimeService();
     if (!isDevFixtureMode()) {
       void ensureAdminBootstrapped().catch((err) => {
         logger.error({ err }, 'Startup administrator bootstrap failed');
@@ -45,6 +50,7 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 async function shutdown(signal: string) {
   logger.info({ signal }, 'Shutting down server gracefully...');
   stopPublicationScheduler();
+  await stopRealtimeService();
   server.close(async () => {
     try {
       await prisma.$disconnect();

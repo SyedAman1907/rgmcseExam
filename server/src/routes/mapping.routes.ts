@@ -5,6 +5,7 @@ import { authenticate, authorize, AuthenticatedRequest } from '../middleware/aut
 import { sendSuccess } from '../utils/apiResponse.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 
@@ -142,7 +143,8 @@ router.post(
           entityType: 'FacultySubjectMapping',
           entityId: mapping.id,
         });
-        return sendSuccess(res, mapping, 'Mapping saved successfully', 201);
+        void publishRealtimeEvent('mapping.updated', { entityId: mapping?.id, facultyUserId });
+      return sendSuccess(res, mapping, 'Mapping saved successfully', 201);
       }
 
       const resolvedCohortId = cohortId!;
@@ -186,6 +188,7 @@ router.post(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('mapping.updated', { entityId: mapping?.id, facultyUserId });
       return sendSuccess(res, mapping, 'Mapping saved successfully', 201);
     } catch (err) {
       next(err);
@@ -220,6 +223,7 @@ router.delete(
         where: { id },
         data: { isActive: false },
       });
+      void publishRealtimeEvent('mapping.updated', { entityId: id });
       await recordAuditLog({
         actorId: req.user!.sub,
         actorRole: req.user!.role,
@@ -344,6 +348,7 @@ router.delete(
       await prisma.rosterMembership.deleteMany({
         where: { mappingId, studentId },
       });
+      void publishRealtimeEvent('roster.updated', { entityId: mappingId, facultyUserId: mapping.facultyUserId });
       await recordAuditLog({
         actorId: req.user!.sub,
         actorRole: req.user!.role,

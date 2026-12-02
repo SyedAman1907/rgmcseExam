@@ -5,6 +5,7 @@ import { authenticate, authorize, AuthenticatedRequest } from '../middleware/aut
 import { sendSuccess } from '../utils/apiResponse.js';
 import { createSubjectSchema } from '../validators/academic.validator.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -162,6 +163,7 @@ router.post(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('subject.updated', { entityId: subject?.id });
       return sendSuccess(res, subject, 'Subject created successfully', 201);
     } catch (err) {
       next(err);
@@ -188,6 +190,7 @@ router.patch(
         return sendSuccess(res, sub, 'Subject updated successfully');
       }
       const updated = await prisma.subject.update({ where: { id }, data: req.body });
+      void publishRealtimeEvent('subject.updated', { entityId: id });
       return sendSuccess(res, updated, 'Subject updated successfully');
     } catch (err) {
       next(err);
@@ -219,6 +222,7 @@ router.delete(
         return sendSuccess(res, null, 'Subject archived successfully');
       }
       await prisma.subject.update({ where: { id }, data: { isActive: false } });
+      void publishRealtimeEvent('subject.updated', { entityId: id });
       return sendSuccess(res, null, 'Subject archived');
     } catch (err) {
       next(err);

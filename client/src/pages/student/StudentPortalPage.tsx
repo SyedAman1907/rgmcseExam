@@ -7,6 +7,7 @@ import { GlobalFooter } from '../../components/GlobalFooter';
 import { TextShimmer } from '../../components/TextShimmer';
 import { Classroom2DMap } from '../../components/Classroom2DMap';
 import { resolveStudentGroup } from '../../utils/registration';
+import { usePublicRealtimeSync } from '../../hooks/useRealtimeSync';
 
 const Classroom3DScene = lazy(() => import('../../components/Classroom3DScene'));
 
@@ -30,6 +31,17 @@ export default function StudentPortalPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<any>(null);
+
+  usePublicRealtimeSync(() => {
+    const normalized = regInput.trim().toUpperCase();
+    if (!normalized || !resolveStudentGroup(normalized) || !result) return;
+    void publicApi
+      .post(`/public/student/seat-lookup`, { registrationNumber: normalized }, { baseURL: PUBLIC_API_URL, timeout: 10000 })
+      .then((res) => setResult(res.data.data))
+      .catch(() => {
+        // Keep last valid result on transient network errors
+      });
+  });
 
   async function handleLookup(e: React.FormEvent) {
     e.preventDefault();

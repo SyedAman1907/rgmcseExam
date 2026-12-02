@@ -19,6 +19,7 @@ import studentPortalRoutes from './routes/studentPortal.routes.js';
 import facultyPortalRoutes from './routes/facultyPortal.routes.js';
 import reportRoutes from './routes/report.routes.js';
 import dashboardRoutes from './routes/dashboard.routes.js';
+import realtimeRoutes from './routes/realtime.routes.js';
 
 export function createApp() {
   const app = express();
@@ -54,7 +55,9 @@ export function createApp() {
 
   // Public routes (no authentication required)
   app.use('/api/public/student', studentPortalRoutes);
+  app.use('/api/public/events', realtimeRoutes);
   app.use('/api/v1/student', studentPortalRoutes);
+  app.use('/api/v1/events', realtimeRoutes);
 
   // API v1 routes
   app.use('/api/v1/auth', authRoutes);

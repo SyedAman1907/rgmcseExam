@@ -6,6 +6,7 @@ import { authenticate, authorize, AuthenticatedRequest } from '../middleware/aut
 import { sendSuccess } from '../utils/apiResponse.js';
 import { createFacultySchema, updateFacultySchema } from '../validators/academic.validator.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
@@ -210,6 +211,7 @@ router.post(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('faculty.created', { entityId: faculty.id });
       return sendSuccess(res, faculty, 'Faculty created successfully', 201);
     } catch (err) {
       next(err);
@@ -280,6 +282,7 @@ router.patch(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('faculty.updated', { entityId: updated.id, facultyUserId: updated.id });
       return sendSuccess(res, updated, 'Faculty updated successfully');
     } catch (err) {
       next(err);
@@ -327,6 +330,7 @@ router.delete(
         where: { id },
         data: { isActive: false },
       });
+      void publishRealtimeEvent('faculty.deleted', { entityId: id, facultyUserId: id });
       return sendSuccess(res, updated, 'Faculty deactivated');
     } catch (err) {
       next(err);

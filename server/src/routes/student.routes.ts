@@ -12,6 +12,7 @@ import {
 import { sendSuccess } from '../utils/apiResponse.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { normalizeRegistrationNumber, resolveStudentGroup } from '../utils/registration.js';
@@ -329,6 +330,10 @@ router.post(
 
         return upserted;
       });
+      void publishRealtimeEvent('student.created', { entityId: student.id });
+      if (subjectId && sectionId) {
+        void publishRealtimeEvent('roster.updated', { entityId: `${subjectId}:${sectionId}` });
+      }
       return sendSuccess(res, student, 'Student saved successfully', 201);
     } catch (err) {
       next(err);
@@ -364,6 +369,7 @@ router.patch(
         where: { id },
         data: { fullName: req.body.fullName },
       });
+      void publishRealtimeEvent('student.updated', { entityId: updated.id });
       return sendSuccess(res, updated, 'Student updated successfully');
     } catch (err) {
       next(err);
@@ -416,6 +422,7 @@ router.delete(
           await prisma.rosterMembership.deleteMany({
             where: { mappingId: mapping.id, studentId: id },
           });
+          void publishRealtimeEvent('roster.updated', { entityId: mapping.id, facultyUserId: mapping.facultyUserId });
         }
         return sendSuccess(res, null, 'Student removed from subject roster');
       }
@@ -425,6 +432,7 @@ router.delete(
       }
 
       await prisma.student.update({ where: { id }, data: { isActive: false } });
+      void publishRealtimeEvent('student.deleted', { entityId: id });
       return sendSuccess(res, null, 'Student archived');
     } catch (err) {
       next(err);
@@ -700,6 +708,10 @@ router.post(
         requestId: req.requestId,
       });
 
+      void publishRealtimeEvent('roster.imported', {
+        entityId: targetMapping?.id,
+        facultyUserId: targetMapping?.facultyUserId,
+      });
       return sendSuccess(res, summary, 'Student import committed successfully', 201);
     } catch (err) {
       next(err);
