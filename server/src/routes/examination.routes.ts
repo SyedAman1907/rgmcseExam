@@ -147,6 +147,13 @@ function serializePrismaExam(exam: any, allocations: any[] = [], versions: any[]
       SET_C: allocations.filter((a) => a.questionPaperSet === 'SET_C').length,
     };
 
+  const snapshotStudents =
+    (currentVersion?.studentSnapshot as { students?: Array<{ studentId: string; previousSets?: unknown[] }> } | undefined)
+      ?.students ?? [];
+  const prevSetsByStudent = new Map(
+    snapshotStudents.map((s) => [s.studentId, s.previousSets ?? []])
+  );
+
   return {
     id: exam.id,
     cohortId: exam.cohortId,
@@ -193,7 +200,8 @@ function serializePrismaExam(exam: any, allocations: any[] = [], versions: any[]
     studentCount: allocations.length > 0 ? allocations.length : studentCountFromSections,
     mappedStudentCount: studentCountFromSections,
     setDistribution,
-    mappedStudents: (currentVersion?.studentSnapshot as { students?: unknown[] } | undefined)?.students ?? [],
+    validationResult: currentVersion?.validationResult ?? null,
+    mappedStudents: snapshotStudents,
     allocations: allocations.map((a: any) => ({
       id: a.id,
       examinationId: a.examinationId,
@@ -210,6 +218,7 @@ function serializePrismaExam(exam: any, allocations: any[] = [], versions: any[]
       chair: a.chair,
       seatCode: a.seatCode,
       questionPaperSet: a.questionPaperSet,
+      previousSets: prevSetsByStudent.get(a.studentId) ?? [],
       attendanceStatus: a.attendanceStatus ?? 'NOT_MARKED',
     })),
     versionHistory: versions.map((v: any) => ({
@@ -607,6 +616,10 @@ router.post(
       const existing = await prisma.examination.findUnique({
         where: { id },
         include: {
+          allocationVersions: {
+            where: { isCurrent: true },
+            take: 1,
+          },
           seatingAllocations: {
             where: { allocationVersion: { isCurrent: true } },
             select: { id: true },
@@ -617,6 +630,14 @@ router.post(
       if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
       if (existing.seatingAllocations.length === 0) {
         throw new AppError(400, 'NO_ALLOCATIONS', 'Seating must be generated before administrator approval.');
+      }
+      const valRes = existing.allocationVersions[0]?.validationResult as { valid?: boolean } | undefined;
+      if (valRes && valRes.valid === false) {
+        throw new AppError(
+          422,
+          'ALLOCATION_CONSTRAINT_FAILED',
+          'Cannot approve examination because seating allocation validation failed.'
+        );
       }
       const exam = await prisma.examination.update({
         where: { id },

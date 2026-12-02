@@ -37,6 +37,7 @@ interface AllocationRow {
   chair: number;
   seatCode: string;
   questionPaperSet: 'SET_A' | 'SET_B' | 'SET_C';
+  previousSets?: Array<{ examType: string; examDate: string; questionPaperSet: string }>;
   attendanceStatus: 'NOT_MARKED' | 'PRESENT' | 'ABSENT';
 }
 
@@ -75,6 +76,12 @@ interface ExamDetail {
   studentCount: number;
   mappedStudentCount?: number;
   setDistribution: Record<'SET_A' | 'SET_B' | 'SET_C', number>;
+  validationResult?: {
+    valid: boolean;
+    adjacentConflicts: number;
+    consecutiveRepetitions: number;
+    historicalCompliancePct: number;
+  } | null;
   rejectionReason?: string;
   instructions?: string;
   allocations: AllocationRow[];
@@ -347,6 +354,11 @@ export default function ExaminationDetailPage() {
           <div className="text-sm font-semibold mt-1.5">
             {exam.setDistribution?.SET_A ?? 0} / {exam.setDistribution?.SET_B ?? 0} / {exam.setDistribution?.SET_C ?? 0}
           </div>
+          {exam.validationResult && (
+            <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              Conflicts: {exam.validationResult.adjacentConflicts} • Repeats: {exam.validationResult.consecutiveRepetitions} ({exam.validationResult.historicalCompliancePct}%)
+            </div>
+          )}
         </div>
         <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3.5">
           <div className="text-[11px] text-[var(--text-secondary)]">Present</div>
@@ -654,6 +666,7 @@ export default function ExaminationDetailPage() {
                       <th className="py-2.5 px-3 font-medium">Room</th>
                       <th className="py-2.5 px-3 font-medium">Seat Code</th>
                       <th className="py-2.5 px-3 font-medium">Set</th>
+                      <th className="py-2.5 px-3 font-medium">Prior Unit Sets</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -669,6 +682,13 @@ export default function ExaminationDetailPage() {
                           <span className="px-2 py-0.5 rounded-lg bg-[var(--selected-bg)] text-[var(--accent-primary)] text-xs font-semibold">
                             {a.questionPaperSet.replace('SET_', 'Set ')}
                           </span>
+                        </td>
+                        <td className="py-2 px-3 text-[11px] text-[var(--text-secondary)]">
+                          {a.previousSets && a.previousSets.length > 0
+                            ? a.previousSets
+                                .map((p) => `${p.examType.replace('_', ' ')}: ${p.questionPaperSet.replace('SET_', '')}`)
+                                .join(', ')
+                            : 'First Unit'}
                         </td>
                       </tr>
                     ))}

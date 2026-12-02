@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
-import { ExamSession, ExamType, Prisma } from '@prisma/client';
+import { ExamSession, ExamType, Prisma, QuestionPaperSet } from '@prisma/client';
 import { prisma } from '../config/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { computeSeatingAllocation } from './seatingEngine.js';
+import { computeSeatingAllocation, StudentHistoryEntry } from './seatingEngine.js';
 import { env } from '../config/env.js';
 
 export interface CreateExaminationInput {
@@ -120,9 +120,80 @@ export async function generateSeatingInTx(
     where: { classroomId: { in: classroomIds } },
   });
 
-  const randomSeed = seed || crypto.randomBytes(8).toString('hex');
-  const { allocations, setDistribution } = computeSeatingAllocation({
-    students: studentSnapshot.map((s) => ({ studentId: s.studentId, sectionId: s.sectionId })),
+  // Batched query for student-wise historical set assignments for the SAME subject (excluding cancelled/rejected/superseded)
+  const studentIds = studentSnapshot.map((s) => s.studentId);
+  const priorAllocations = await tx.seatingAllocation.findMany({
+    where: {
+      studentId: { in: studentIds },
+      allocationVersion: { isCurrent: true },
+      examination: {
+        subjectId: exam.subjectId,
+        id: { not: examinationId },
+        status: { notIn: ['CANCELLED', 'REJECTED'] },
+      },
+    },
+    include: {
+      examination: {
+        select: { id: true, examType: true, examDate: true, startTime: true, status: true },
+      },
+    },
+  });
+
+  const currentExamOrder = new Date(exam.startTime).getTime();
+  const historyByStudent = new Map<string, StudentHistoryEntry>();
+  const historyListByStudent = new Map<
+    string,
+    Array<{ examType: string; examDate: string; questionPaperSet: QuestionPaperSet }>
+  >();
+
+  for (const sId of studentIds) {
+    const records = priorAllocations
+      .filter((p) => p.studentId === sId)
+      .sort(
+        (a, b) =>
+          new Date(a.examination.startTime).getTime() -
+          new Date(b.examination.startTime).getTime()
+      );
+
+    const prior = records.filter(
+      (r) => new Date(r.examination.startTime).getTime() < currentExamOrder
+    );
+    const subsequent = records.filter(
+      (r) => new Date(r.examination.startTime).getTime() > currentExamOrder
+    );
+
+    const setCounts: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
+    for (const r of prior) {
+      setCounts[r.questionPaperSet]++;
+    }
+
+    const previousAlloc = prior[prior.length - 1];
+    const nextAlloc = subsequent[0];
+
+    historyByStudent.set(sId, {
+      previousSet: previousAlloc?.questionPaperSet ?? null,
+      nextSet: nextAlloc?.questionPaperSet ?? null,
+      setCounts,
+      lastSeatId: previousAlloc?.seatId ?? null,
+    });
+
+    historyListByStudent.set(
+      sId,
+      records.map((r) => ({
+        examType: r.examination.examType,
+        examDate: r.examination.examDate.toISOString(),
+        questionPaperSet: r.questionPaperSet,
+      }))
+    );
+  }
+
+  const randomSeed = seed || crypto.randomBytes(16).toString('hex');
+  const { allocations, setDistribution, validationResult, seedUsed } = computeSeatingAllocation({
+    students: studentSnapshot.map((s) => ({
+      studentId: s.studentId,
+      sectionId: s.sectionId,
+      history: historyByStudent.get(s.studentId),
+    })),
     seats,
     adjacencies,
     seed: randomSeed,
@@ -151,10 +222,13 @@ export async function generateSeatingInTx(
       examinationId,
       versionNumber: (lastVersion?.versionNumber ?? 0) + 1,
       generatedById,
-      randomSeed,
+      randomSeed: seedUsed,
       studentSnapshot: {
         totalStudents: studentSnapshot.length,
-        students: studentSnapshot,
+        students: studentSnapshot.map((s) => ({
+          ...s,
+          previousSets: historyListByStudent.get(s.studentId) ?? [],
+        })),
       },
       classroomSnapshot: {
         classroomIds,
@@ -166,7 +240,7 @@ export async function generateSeatingInTx(
         })),
       },
       setDistribution,
-      validationResult: { valid: true, adjacentConflicts: 0 },
+      validationResult: validationResult as unknown as Prisma.InputJsonValue,
       isCurrent: true,
     },
   });
@@ -184,7 +258,7 @@ export async function generateSeatingInTx(
     data: { status: 'PENDING_REVIEW', rejectionReason: null },
   });
 
-  return { version, totalAllocated: allocations.length, setDistribution };
+  return { version, totalAllocated: allocations.length, setDistribution, validationResult };
 }
 
 export async function createExamination(input: CreateExaminationInput) {
