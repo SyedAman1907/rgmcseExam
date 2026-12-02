@@ -6,6 +6,8 @@ import { sendSuccess } from '../utils/apiResponse.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { publishRealtimeEvent } from '../services/realtime.service.js';
+import { env } from '../config/env.js';
 
 const router = Router();
 router.use(authenticate);
@@ -249,6 +251,100 @@ router.get('/audit-logs', authorize('ADMIN'), async (req, res: Response, next: N
   }
 });
 
+// Admin-only detailed real-time PostgreSQL monitoring & live academic record counts
+router.get('/settings/database-status', authorize('ADMIN'), async (req, res: Response, next: NextFunction) => {
+  try {
+    const t0 = performance.now();
+    await prisma.$queryRaw`SELECT 1`;
+    const latencyMs = Math.round(performance.now() - t0);
+
+    let migrationsApplied = 0;
+    let latestMigration = 'unknown';
+    try {
+      const migs = await prisma.$queryRaw<Array<{ migration_name: string }>>`
+        SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY finished_at DESC
+      `;
+      migrationsApplied = migs.length;
+      latestMigration = migs[0]?.migration_name ?? 'none';
+    } catch {
+      // Ignore if migration table is inaccessible
+    }
+
+    const [
+      totalStudents,
+      totalFaculty,
+      activeFaculty,
+      totalSubjects,
+      academicYears,
+      sections,
+      mappings,
+      rosterMemberships,
+      classrooms,
+      usableSeatsAgg,
+      examinations,
+      approvedExaminations,
+      publishedExaminations,
+      ongoingExaminations,
+      completedExaminations,
+      cancelledExaminations,
+      seatingAllocations,
+    ] = await Promise.all([
+      prisma.student.count({ where: { isActive: true } }),
+      prisma.user.count({ where: { role: 'FACULTY' } }),
+      prisma.user.count({ where: { role: 'FACULTY', isActive: true } }),
+      prisma.subject.count({ where: { isActive: true } }),
+      prisma.academicYear.count({ where: { isActive: true } }),
+      prisma.section.count({ where: { isActive: true } }),
+      prisma.facultySubjectMapping.count({ where: { isActive: true } }),
+      prisma.rosterMembership.count(),
+      prisma.classroom.count({ where: { isActive: true } }),
+      prisma.classroom.aggregate({ where: { isActive: true }, _sum: { usableCapacity: true } }),
+      prisma.examination.count(),
+      prisma.examination.count({ where: { status: { in: ['APPROVED', 'VERIFIED'] } } }),
+      prisma.examination.count({ where: { status: 'PUBLISHED' } }),
+      prisma.examination.count({ where: { status: 'ONGOING' } }),
+      prisma.examination.count({ where: { status: 'COMPLETED' } }),
+      prisma.examination.count({ where: { status: 'CANCELLED' } }),
+      prisma.seatingAllocation.count({ where: { allocationVersion: { isCurrent: true } } }),
+    ]);
+
+    return sendSuccess(
+      res,
+      {
+        status: latencyMs > 1000 ? 'DEGRADED' : 'CONNECTED',
+        engine: 'PostgreSQL',
+        latencyMs,
+        environment: env.NODE_ENV,
+        serverTimestamp: new Date().toISOString(),
+        migrationsApplied,
+        latestMigration,
+        liveCounts: {
+          totalStudents,
+          totalFaculty,
+          activeFaculty,
+          totalSubjects,
+          academicYears,
+          sections,
+          mappings,
+          rosterMemberships,
+          classrooms,
+          usableSeats: usableSeatsAgg._sum.usableCapacity ?? 0,
+          examinations,
+          approvedExaminations,
+          publishedExaminations,
+          ongoingExaminations,
+          completedExaminations,
+          cancelledExaminations,
+          seatingAllocations,
+        },
+      },
+      'PostgreSQL database status retrieved'
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Secure Test Data Preview & Deletion (Admin only)
 router.get('/settings/test-data/preview', authorize('ADMIN'), async (_req, res: Response, next: NextFunction) => {
   try {
@@ -269,11 +365,24 @@ router.get('/settings/test-data/preview', authorize('ADMIN'), async (_req, res: 
         'Test data preview retrieved'
       );
     }
-    const [testExams, testStudents, testRosterMemberships, testAllocations] = await Promise.all([
+    const [
+      testExams,
+      testStudents,
+      testRosterMemberships,
+      testAllocations,
+      officialStudents,
+      officialMemberships,
+      officialExaminations,
+      officialAllocations,
+    ] = await Promise.all([
       prisma.examination.count({ where: { isTestRecord: true } }),
       prisma.student.count({ where: { isTestRecord: true } }),
       prisma.rosterMembership.count({ where: { isTestRecord: true } }),
       prisma.seatingAllocation.count({ where: { examination: { isTestRecord: true } } }),
+      prisma.student.count({ where: { isTestRecord: false, isActive: true } }),
+      prisma.rosterMembership.count({ where: { isTestRecord: false } }),
+      prisma.examination.count({ where: { isTestRecord: false } }),
+      prisma.seatingAllocation.count({ where: { examination: { isTestRecord: false }, allocationVersion: { isCurrent: true } } }),
     ]);
 
     return sendSuccess(
@@ -283,6 +392,10 @@ router.get('/settings/test-data/preview', authorize('ADMIN'), async (_req, res: 
         testAllocations,
         testStudents,
         testRosterMemberships,
+        officialStudents,
+        officialMemberships,
+        officialExaminations,
+        officialAllocations,
       },
       'Test data preview retrieved'
     );
@@ -341,8 +454,19 @@ router.post('/settings/test-data/clear', authorize('ADMIN'), async (req: Authent
       const removedMemberships = await tx.rosterMembership.deleteMany({
         where: { OR: [{ isTestRecord: true }, { student: { isTestRecord: true } }] },
       });
-      await tx.studentEnrollment.deleteMany({ where: { student: { isTestRecord: true } } });
-      const removedStudents = await tx.student.deleteMany({ where: { isTestRecord: true } });
+      // Only delete test students that are NOT referenced by any remaining official seating allocation
+      const safeTestStudents = await tx.student.findMany({
+        where: { isTestRecord: true, seatingAllocations: { none: {} } },
+        select: { id: true },
+      });
+      const safeStudentIds = safeTestStudents.map((s) => s.id);
+      if (safeStudentIds.length > 0) {
+        await tx.studentEnrollment.deleteMany({ where: { studentId: { in: safeStudentIds } } });
+      }
+      const removedStudents =
+        safeStudentIds.length > 0
+          ? await tx.student.deleteMany({ where: { id: { in: safeStudentIds } } })
+          : { count: 0 };
       return {
         removedExams: removedExams.count,
         removedStudents: removedStudents.count,
@@ -360,6 +484,10 @@ router.post('/settings/test-data/clear', authorize('ADMIN'), async (req: Authent
         requestId: req.requestId,
       },
     });
+
+    void publishRealtimeEvent('student.deleted');
+    void publishRealtimeEvent('roster.updated');
+    void publishRealtimeEvent('examination.updated');
 
     return sendSuccess(
       res,

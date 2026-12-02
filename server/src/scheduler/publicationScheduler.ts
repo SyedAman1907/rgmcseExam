@@ -7,7 +7,7 @@ import { publishRealtimeEvent } from '../services/realtime.service.js';
 
 const INSTANCE_ID = crypto.randomUUID();
 const LOCK_KEY = 'EXAM_PUBLICATION_SCHEDULER';
-const LOCK_TTL_MS = 25_000;
+const LOCK_TTL_MS = 10_000;
 let intervalHandle: NodeJS.Timeout | null = null;
 
 async function acquireLock(): Promise<boolean> {
@@ -51,26 +51,30 @@ export async function runSchedulerTick(): Promise<void> {
     // 1. Publish confirmed examinations whose publicationTime has arrived
     const toPublish = await prisma.examination.findMany({
       where: {
-        status: 'PUBLICATION_SCHEDULED',
+        status: { in: ['PUBLICATION_SCHEDULED', 'APPROVED', 'VERIFIED'] },
         publicationConfirmed: true,
         publicationTime: { lte: now },
+        endTime: { gt: now },
       },
-      select: { id: true },
+      select: { id: true, startTime: true },
     });
 
     for (const exam of toPublish) {
+      const nextStatus = exam.startTime <= now ? 'ONGOING' : 'PUBLISHED';
       await prisma.$transaction([
         prisma.examination.update({
           where: { id: exam.id },
-          data: { status: 'PUBLISHED' },
+          data: { status: nextStatus },
         }),
         prisma.publicationJob.updateMany({
           where: { examinationId: exam.id, status: 'PENDING' },
           data: { status: 'COMPLETED', executedAt: now },
         }),
       ]);
-      logger.info({ examinationId: exam.id }, 'Scheduler published examination');
-      void publishRealtimeEvent('examination.published', { entityId: exam.id });
+      logger.info({ examinationId: exam.id, status: nextStatus }, 'Scheduler published examination');
+      void publishRealtimeEvent(nextStatus === 'ONGOING' ? 'examination.started' : 'examination.published', {
+        entityId: exam.id,
+      });
     }
 
     // 2. Mark PUBLISHED examinations as ONGOING at startTime
@@ -102,7 +106,7 @@ export async function runSchedulerTick(): Promise<void> {
   }
 }
 
-export function startPublicationScheduler(intervalMs = 30_000) {
+export function startPublicationScheduler(intervalMs = 5_000) {
   if (intervalHandle) return;
   void runSchedulerTick();
   intervalHandle = setInterval(() => {

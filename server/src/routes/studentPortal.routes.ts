@@ -28,12 +28,13 @@ function getCachedLookup(regNo: string) {
   return entry;
 }
 
-function setCachedLookup(regNo: string, data: unknown, message: string) {
+function setCachedLookup(regNo: string, data: unknown, message: string, ttlMs: number) {
+  if (ttlMs <= 200) return;
   if (lookupCache.size > 2000) {
     const first = lookupCache.keys().next().value;
     if (first) lookupCache.delete(first);
   }
-  lookupCache.set(regNo, { data, message, expiresAt: Date.now() + 3000 });
+  lookupCache.set(regNo, { data, message, expiresAt: Date.now() + ttlMs });
 }
 
 router.use(studentLookupLimiter);
@@ -41,6 +42,9 @@ router.use(studentLookupLimiter);
 // Public registration-number-based seat lookup (no login required, rate-limited)
 async function handleSeatLookup(req: Request, res: Response, next: NextFunction) {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     const rawReg = String(
       (req.body as { registrationNumber?: string } | undefined)?.registrationNumber ||
         req.query.registrationNumber ||
@@ -177,12 +181,14 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     }
 
     const now = new Date();
+    const nowMs = now.getTime();
     const allocation = await prisma.seatingAllocation.findFirst({
       where: {
         studentId: student.id,
         allocationVersion: { isCurrent: true },
         examination: {
-          status: { in: ['PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING'] },
+          publicationConfirmed: true,
+          status: { in: ['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING'] },
           endTime: { gt: now },
         },
       },
@@ -248,7 +254,12 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     }
 
     const exam = allocation.examination;
-    if (!exam.publicationConfirmed || exam.status === 'PUBLICATION_SCHEDULED' || now < exam.publicationTime) {
+    const pubMs = exam.publicationTime.getTime();
+    const startMs = exam.startTime.getTime();
+    const endMs = exam.endTime.getTime();
+    const visibilityEndMs = Math.min(startMs + 10 * 60 * 1000, endMs);
+
+    if (!exam.publicationConfirmed || nowMs < pubMs) {
       return sendSuccess(
         res,
         {
@@ -256,17 +267,41 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
           registrationNumber: regNo,
           subject: exam.subject,
           publicationTime: exam.publicationTime,
+          startTime: exam.startTime,
+          serverTime: now.toISOString(),
         },
         'Seating not published yet'
       );
     }
 
-    if (now > exam.visibilityEndTime) {
+    if (nowMs >= visibilityEndMs) {
       return sendSuccess(
         res,
-        { state: 'VISIBILITY_CLOSED', registrationNumber: regNo, subject: exam.subject },
+        {
+          state: 'VISIBILITY_CLOSED',
+          registrationNumber: regNo,
+          subject: exam.subject,
+          serverTime: now.toISOString(),
+        },
         'Seating visibility window closed'
       );
+    }
+
+    // Reconcile status immediately if scheduler hasn't ticked yet (without blocking response)
+    const desiredStatus = nowMs >= startMs ? 'ONGOING' : 'PUBLISHED';
+    if (exam.status !== desiredStatus) {
+      void prisma.examination
+        .updateMany({
+          where: {
+            id: exam.id,
+            publicationConfirmed: true,
+            status: { in: ['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED', 'PUBLISHED'] },
+          },
+          data: { status: desiredStatus },
+        })
+        .catch(() => {
+          // Scheduler will reconcile on next 5s tick
+        });
     }
 
     const examSection = exam.sections.find((s) => s.sectionId === allocation.sectionId);
@@ -275,6 +310,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       state: 'SEATING_AVAILABLE',
       registrationNumber: regNo,
       studentName: student.fullName,
+      serverTime: now.toISOString(),
       examination: {
         id: exam.id,
         title: exam.title,
@@ -295,7 +331,8 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         questionPaperSet: allocation.questionPaperSet,
       },
     };
-    setCachedLookup(regNo, responsePayload, 'Seat allocation retrieved');
+    const cacheTtl = Math.min(2000, Math.max(0, visibilityEndMs - nowMs - 500));
+    setCachedLookup(regNo, responsePayload, 'Seat allocation retrieved', cacheTtl);
     return sendSuccess(res, responsePayload, 'Seat allocation retrieved');
   } catch (err) {
     next(err);

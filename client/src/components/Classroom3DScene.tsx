@@ -108,7 +108,33 @@ export default function Classroom3DScene({
   const [completed, setCompleted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [animKey, setAnimKey] = useState(0);
+  const [isVisible, setIsVisible] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Pause 3D rendering when offscreen or tab is hidden to preserve mobile battery/GPU
+  useEffect(() => {
+    const el = containerRef.current;
+    const onVisChange = () => {
+      setIsVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    let observer: IntersectionObserver | null = null;
+    if (el && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        ([entry]) => {
+          setIsVisible(entry.isIntersecting && !document.hidden);
+        },
+        { threshold: 0.05 }
+      );
+      observer.observe(el);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      observer?.disconnect();
+    };
+  }, []);
 
   // Shared geometries & materials to prevent WebGL memory churn
   const sharedGeos = useMemo(() => {
@@ -280,6 +306,7 @@ export default function Classroom3DScene({
       >
         <Canvas
           key={animKey}
+          frameloop={isVisible ? 'always' : 'demand'}
           dpr={[1, 1.5]}
           camera={{ position: [-3.5, 3.2, -2.5], fov: 50, near: 0.1, far: 100 }}
         >
@@ -322,10 +349,14 @@ export default function Classroom3DScene({
             <meshStandardMaterial color="#007AFF" opacity={0.35} transparent />
           </mesh>
 
-          {/* Blackboard / Podium */}
+          {/* Blackboard / Podium & Faculty Desk */}
           <mesh position={[classroomCenter[0], 1.5, -2.2]}>
             <boxGeometry args={[Math.max(4, classroomSize[0] * 0.6), 1.6, 0.15]} />
             <meshStandardMaterial color="#064e3b" />
+          </mesh>
+          <mesh position={[classroomCenter[0] - 2.0, 0.38, -1.4]}>
+            <boxGeometry args={[1.3, 0.72, 0.65]} />
+            <meshStandardMaterial color="#475569" />
           </mesh>
 
           {/* Benches & Detailed Chairs */}

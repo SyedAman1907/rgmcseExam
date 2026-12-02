@@ -1,3 +1,6 @@
+import { useRef, useState } from 'react';
+import { ZoomIn, ZoomOut, Maximize2, Minimize2, RotateCcw, Crosshair } from 'lucide-react';
+
 interface Classroom2DMapProps {
   rows: number;
   benchesPerRow: number;
@@ -6,6 +9,7 @@ interface Classroom2DMapProps {
   targetBench: number;
   targetChair: number;
   seatCode: string;
+  questionPaperSet?: string;
 }
 
 export function Classroom2DMap({
@@ -16,65 +20,251 @@ export function Classroom2DMap({
   targetBench,
   targetChair,
   seatCode,
+  questionPaperSet,
 }: Classroom2DMapProps) {
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [fullscreen, setFullscreen] = useState(false);
+  const draggingRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  const chairSize = 24;
+  const chairGap = 6;
+  const benchPadX = 10;
+  const benchW = chairsPerBench * chairSize + (chairsPerBench - 1) * chairGap + benchPadX * 2;
+  const benchH = 42;
+  const aisleGap = 28;
+  const rowGap = 24;
+  const marginX = 48;
+  const headerH = 82;
+
+  const svgW = Math.max(360, marginX * 2 + benchesPerRow * benchW + (benchesPerRow - 1) * aisleGap);
+  const svgH = headerH + rows * (benchH + rowGap) + 32;
+
+  const targetBenchX = marginX + (targetBench - 1) * (benchW + aisleGap);
+  const targetChairX = targetBenchX + benchPadX + (targetChair - 1) * (chairSize + chairGap) + chairSize / 2;
+  const targetChairY = headerH + (targetRow - 1) * (benchH + rowGap) + benchH / 2 + 2;
+
+  function focusSeat() {
+    setZoom(1.65);
+    const cx = svgW / 2 - targetChairX;
+    const cy = svgH / 2 - targetChairY;
+    setPan({ x: cx * 0.65, y: cy * 0.65 });
+  }
+
+  function resetView() {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }
+
   return (
-    <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 overflow-x-auto">
-      <div className="mb-4 flex items-center justify-between">
-        <div className="px-3 py-1 rounded bg-zinc-800 text-white text-xs font-semibold">
-          BLACKBOARD
+    <div
+      className={
+        fullscreen
+          ? 'fixed inset-0 z-50 flex flex-col bg-[var(--bg-secondary)]'
+          : 'rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] overflow-hidden shadow-xs'
+      }
+    >
+      {/* Controls Toolbar */}
+      <div className="p-2.5 sm:p-3 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs font-semibold flex items-center gap-2">
+          <span>2D Classroom Layout</span>
+          <span className="px-2 py-0.5 rounded-lg bg-[var(--selected-bg)] text-[var(--accent-primary)] font-mono">
+            {seatCode}
+            {questionPaperSet ? ` • ${questionPaperSet.replace('SET_', 'Set ')}` : ''}
+          </span>
         </div>
-        <div className="px-3 py-1 rounded border border-[var(--border-color)] text-xs font-medium">
-          ENTRANCE →
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.25).toFixed(2))))}
+            className="min-h-[36px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+            aria-label="Zoom in"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.25).toFixed(2))))}
+            className="min-h-[36px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+            aria-label="Zoom out"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={focusSeat}
+            className="min-h-[36px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs font-medium flex items-center gap-1"
+          >
+            <Crosshair className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <span className="hidden sm:inline">Focus Seat</span>
+          </button>
+          <button
+            type="button"
+            onClick={resetView}
+            className="min-h-[36px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs font-medium flex items-center gap-1"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Fit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFullscreen((f) => !f)}
+            className="min-h-[36px] px-2.5 rounded-xl border border-[var(--border-color)] text-xs flex items-center gap-1"
+            aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          >
+            {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
         </div>
       </div>
 
-      <div className="space-y-3 min-w-[420px]">
-        {Array.from({ length: rows }, (_, rIdx) => {
-          const r = rIdx + 1;
-          return (
-            <div key={r} className="flex items-center gap-3">
-              <span className="w-8 text-xs font-mono text-[var(--text-secondary)]">R{r}</span>
-              <div className="flex-1 flex gap-4">
+      {/* Interactive SVG Canvas */}
+      <div
+        className={`w-full overflow-hidden bg-[var(--bg-primary)]/60 touch-none select-none cursor-grab active:cursor-grabbing ${
+          fullscreen ? 'flex-1' : 'h-[320px] sm:h-[400px]'
+        }`}
+        onPointerDown={(e) => {
+          draggingRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: pan.x,
+            origY: pan.y,
+          };
+        }}
+        onPointerMove={(e) => {
+          if (!draggingRef.current) return;
+          const dx = e.clientX - draggingRef.current.startX;
+          const dy = e.clientY - draggingRef.current.startY;
+          setPan({ x: draggingRef.current.origX + dx, y: draggingRef.current.origY + dy });
+        }}
+        onPointerUp={() => {
+          draggingRef.current = null;
+        }}
+        onPointerLeave={() => {
+          draggingRef.current = null;
+        }}
+      >
+        <svg
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          className="w-full h-full"
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: 'center center',
+            transition: draggingRef.current ? 'none' : 'transform 150ms ease-out',
+          }}
+        >
+          {/* Entrance & Blackboard & Faculty Desk */}
+          <rect x={16} y={12} width={76} height={24} rx={6} fill="#007AFF" fillOpacity={0.14} stroke="#007AFF" strokeWidth={1} />
+          <text x={54} y={28} textAnchor="middle" fontSize={10} fontWeight={700} fill="#007AFF">
+            ENTRANCE
+          </text>
+
+          <rect x={svgW / 2 - 90} y={10} width={180} height={22} rx={6} fill="#064e3b" />
+          <text x={svgW / 2} y={25} textAnchor="middle" fontSize={10} fontWeight={700} fill="#FFFFFF">
+            BLACKBOARD
+          </text>
+
+          <rect x={svgW - 110} y={40} width={74} height={22} rx={5} fill="#64748b" fillOpacity={0.25} stroke="#64748b" />
+          <text x={svgW - 73} y={55} textAnchor="middle" fontSize={9} fontWeight={600} fill="currentColor">
+            FACULTY DESK
+          </text>
+
+          {/* Rows & Benches */}
+          {Array.from({ length: rows }, (_, rIdx) => {
+            const r = rIdx + 1;
+            const y = headerH + rIdx * (benchH + rowGap);
+            return (
+              <g key={`row-${r}`}>
+                <text
+                  x={22}
+                  y={y + benchH / 2 + 4}
+                  textAnchor="middle"
+                  fontSize={11}
+                  fontWeight={700}
+                  fill="currentColor"
+                  opacity={0.7}
+                >
+                  R{r}
+                </text>
+
                 {Array.from({ length: benchesPerRow }, (_, bIdx) => {
                   const b = bIdx + 1;
+                  const bx = marginX + bIdx * (benchW + aisleGap);
                   const isTargetBench = r === targetRow && b === targetBench;
+
                   return (
-                    <div
-                      key={b}
-                      className={`flex gap-1 p-1.5 rounded-lg border ${
-                        isTargetBench
-                          ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10'
-                          : 'border-[var(--border-color)] bg-[var(--bg-primary)]'
-                      }`}
-                    >
+                    <g key={`bench-${r}-${b}`}>
+                      <rect
+                        x={bx}
+                        y={y}
+                        width={benchW}
+                        height={benchH}
+                        rx={8}
+                        fill={isTargetBench ? 'rgba(0,122,255,0.10)' : 'rgba(148,163,184,0.12)'}
+                        stroke={isTargetBench ? '#007AFF' : 'rgba(148,163,184,0.45)'}
+                        strokeWidth={isTargetBench ? 1.5 : 1}
+                      />
+                      <text
+                        x={bx + benchW / 2}
+                        y={y - 5}
+                        textAnchor="middle"
+                        fontSize={9}
+                        fill="currentColor"
+                        opacity={0.55}
+                      >
+                        B{b}
+                      </text>
+
                       {Array.from({ length: chairsPerBench }, (_, cIdx) => {
                         const c = cIdx + 1;
+                        const cx = bx + benchPadX + cIdx * (chairSize + chairGap) + chairSize / 2;
+                        const cy = y + benchH / 2 + 1;
                         const isTargetSeat = isTargetBench && c === targetChair;
+
                         return (
-                          <div
-                            key={c}
-                            title={`R${r}-B${b}-C${c}`}
-                            className={`w-6 h-6 rounded text-[10px] font-bold flex items-center justify-center ${
-                              isTargetSeat
-                                ? 'bg-[var(--accent-primary)] text-white ring-2 ring-offset-1 ring-[var(--accent-primary)]'
-                                : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-color)]'
-                            }`}
-                          >
-                            {c}
-                          </div>
+                          <g key={`chair-${r}-${b}-${c}`}>
+                            {isTargetSeat && (
+                              <circle
+                                cx={cx}
+                                cy={cy}
+                                r={chairSize / 2 + 4}
+                                fill="none"
+                                stroke="#007AFF"
+                                strokeWidth={2}
+                                strokeOpacity={0.5}
+                              />
+                            )}
+                            <rect
+                              x={cx - chairSize / 2}
+                              y={cy - chairSize / 2}
+                              width={chairSize}
+                              height={chairSize}
+                              rx={6}
+                              fill={isTargetSeat ? '#007AFF' : 'rgba(100,116,139,0.22)'}
+                              stroke={isTargetSeat ? '#FFFFFF' : 'rgba(100,116,139,0.4)'}
+                              strokeWidth={isTargetSeat ? 1.5 : 1}
+                            />
+                            <text
+                              x={cx}
+                              y={cy + 3.5}
+                              textAnchor="middle"
+                              fontSize={10}
+                              fontWeight={700}
+                              fill={isTargetSeat ? '#FFFFFF' : 'currentColor'}
+                              opacity={isTargetSeat ? 1 : 0.75}
+                            >
+                              {c}
+                            </text>
+                          </g>
                         );
                       })}
-                    </div>
+                    </g>
                   );
                 })}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="mt-4 text-xs text-[var(--text-secondary)]">
-        Assigned Seat: <span className="font-bold text-[var(--accent-primary)]">{seatCode}</span>
+              </g>
+            );
+          })}
+        </svg>
       </div>
     </div>
   );

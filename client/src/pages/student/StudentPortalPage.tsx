@@ -1,4 +1,4 @@
-import { Component, ReactNode, Suspense, lazy, useState } from 'react';
+import { Component, ReactNode, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MapPin, Clock, BookOpen, Box, Grid, Search, ShieldCheck } from 'lucide-react';
 import { publicApi, PUBLIC_API_URL } from '../../services/api';
@@ -31,31 +31,22 @@ export default function StudentPortalPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<any>(null);
+  const [countdownText, setCountdownText] = useState('');
+  const clockOffsetRef = useRef(0);
+  const autoRefetchedRef = useRef(false);
 
-  usePublicRealtimeSync(() => {
-    const normalized = regInput.trim().toUpperCase();
-    if (!normalized || !resolveStudentGroup(normalized) || !result) return;
-    void publicApi
-      .post(`/public/student/seat-lookup`, { registrationNumber: normalized }, { baseURL: PUBLIC_API_URL, timeout: 10000 })
-      .then((res) => setResult(res.data.data))
-      .catch(() => {
-        // Keep last valid result on transient network errors
-      });
-  });
-
-  async function handleLookup(e: React.FormEvent) {
-    e.preventDefault();
-    if (loading) return;
-    setError('');
-    setResult(null);
-
-    const normalized = regInput.trim().toUpperCase();
+  const performLookup = useCallback(async (rawReg: string, silent = false) => {
+    const normalized = rawReg.trim().toUpperCase();
     if (!resolveStudentGroup(normalized)) {
-      setError('Please enter a valid RGMCET CSE registration number (e.g., 24091A0514).');
+      if (!silent) {
+        setError('Please enter a valid RGMCET CSE registration number (e.g., 24091A0514).');
+      }
       return;
     }
-
-    setLoading(true);
+    if (!silent) {
+      setError('');
+      setLoading(true);
+    }
     try {
       const res = await publicApi.post(
         `/public/student/seat-lookup`,
@@ -63,17 +54,77 @@ export default function StudentPortalPage() {
         {
           baseURL: PUBLIC_API_URL,
           timeout: 10000,
+          headers: { 'Cache-Control': 'no-cache' },
         }
       );
-      setResult(res.data.data);
+      const payload = res.data.data;
+      if (payload?.serverTime) {
+        clockOffsetRef.current = new Date(payload.serverTime).getTime() - Date.now();
+      }
+      autoRefetchedRef.current = false;
+      setResult(payload);
     } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data
-          ?.error?.message || 'Unable to retrieve seating information. Please try again.';
-      setError(msg);
+      if (!silent) {
+        const msg =
+          (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data
+            ?.error?.message || 'Unable to retrieve seating information. Please try again.';
+        setError(msg);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
+  }, []);
+
+  usePublicRealtimeSync(() => {
+    if (!regInput.trim() || !result) return;
+    void performLookup(regInput, true);
+  });
+
+  // Live server-synced countdown & automatic refetch when publicationTime arrives
+  useEffect(() => {
+    if (result?.state !== 'NOT_YET_PUBLISHED' || !result?.publicationTime) {
+      setCountdownText('');
+      return;
+    }
+    const pubMs = new Date(result.publicationTime).getTime();
+
+    const tick = () => {
+      const serverNow = Date.now() + clockOffsetRef.current;
+      const diff = pubMs - serverNow;
+      if (diff <= 0) {
+        setCountdownText('00:00');
+        if (!autoRefetchedRef.current) {
+          autoRefetchedRef.current = true;
+          void performLookup(regInput || result.registrationNumber, true);
+        }
+        return;
+      }
+      const totalSec = Math.ceil(diff / 1000);
+      const hrs = Math.floor(totalSec / 3600);
+      const mins = Math.floor((totalSec % 3600) / 60);
+      const secs = totalSec % 60;
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setCountdownText(hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`);
+    };
+
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    // Controlled 15s fallback poll while waiting for publication
+    const poll = window.setInterval(() => {
+      void performLookup(regInput || result.registrationNumber, true);
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(poll);
+    };
+  }, [result?.state, result?.publicationTime, result?.registrationNumber, regInput, performLookup]);
+
+  async function handleLookup(e: React.FormEvent) {
+    e.preventDefault();
+    if (loading) return;
+    setResult(null);
+    await performLookup(regInput, false);
   }
 
   return (
@@ -182,6 +233,14 @@ export default function StudentPortalPage() {
                 })}
               </span>
             </p>
+            {countdownText && (
+              <div className="pt-2 flex items-center gap-2 text-xs text-[var(--accent-primary)] font-semibold">
+                <span>Seat details will appear automatically in:</span>
+                <span className="px-2.5 py-1 rounded-lg bg-[var(--selected-bg)] font-mono text-sm tabular-nums">
+                  {countdownText}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -211,72 +270,94 @@ export default function StudentPortalPage() {
         )}
 
         {result?.state === 'SEATING_AVAILABLE' && (
-          <div className="space-y-6">
-            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 shadow-xs">
-              <div>
-                <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1">
-                  <BookOpen className="w-3.5 h-3.5 text-[var(--accent-primary)]" /> Subject
+          <div className="space-y-4 sm:space-y-6">
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-color)]">
+                <div className="min-w-0">
+                  <div className="text-xs text-[var(--text-secondary)]">Student</div>
+                  <div className="font-semibold text-sm sm:text-base truncate">
+                    {result.studentName || result.registrationNumber}
+                  </div>
                 </div>
-                <div className="font-semibold mt-1">{result.examination.subject.name}</div>
-                <div className="text-xs text-[var(--text-secondary)]">
-                  {result.examination.subject.code} • {result.examination.examType.replace('_', ' ')}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-[var(--accent-primary)]" /> Classroom
-                </div>
-                <div className="font-semibold mt-1">
-                  {result.seat.classroom.roomNumber} ({result.seat.classroom.block})
-                </div>
-                <div className="text-xs text-[var(--text-secondary)]">
-                  {result.seat.classroom.floor}
+                <div className="text-right">
+                  <div className="text-xs text-[var(--text-secondary)]">Registration No.</div>
+                  <div className="font-mono font-bold text-sm text-[var(--accent-primary)]">
+                    {result.registrationNumber}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-xs text-[var(--text-secondary)]">Assigned Seat</div>
-                <div className="text-2xl font-bold text-[var(--accent-primary)] mt-1 tabular-nums">
-                  {result.seat.seatCode}
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="min-w-0">
+                  <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1">
+                    <BookOpen className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" /> Subject
+                  </div>
+                  <div className="font-semibold text-sm mt-1 break-words">{result.examination.subject.name}</div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    {result.examination.subject.code} • {result.examination.examType.replace(/_/g, ' ')}
+                  </div>
                 </div>
-                <div className="text-xs text-[var(--text-secondary)] tabular-nums">
-                  Row {result.seat.row} • Bench {result.seat.bench} • Chair {result.seat.chair}
+                <div className="min-w-0">
+                  <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" /> Classroom
+                  </div>
+                  <div className="font-semibold text-sm mt-1">
+                    {result.seat.classroom.roomNumber} ({result.seat.classroom.block})
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    {result.seat.classroom.floor} •{' '}
+                    {new Date(result.examination.startTime).toLocaleTimeString('en-IN', {
+                      timeZone: 'Asia/Kolkata',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="text-xs text-[var(--text-secondary)]">Question Paper Set</div>
-                <div className="text-2xl font-bold mt-1">
-                  {result.seat.questionPaperSet.replace('SET_', 'Set ')}
+                <div className="min-w-0">
+                  <div className="text-xs text-[var(--text-secondary)]">Assigned Seat</div>
+                  <div className="text-xl sm:text-2xl font-bold text-[var(--accent-primary)] mt-1 tabular-nums">
+                    {result.seat.seatCode}
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)] tabular-nums">
+                    Row {result.seat.row} • Bench {result.seat.bench} • Chair {result.seat.chair}
+                  </div>
                 </div>
-                <div className="text-xs text-[var(--text-secondary)]">
-                  Section {result.examination.section} • {result.examination.facultyName}
+                <div className="min-w-0">
+                  <div className="text-xs text-[var(--text-secondary)]">Question Paper Set</div>
+                  <div className="text-xl sm:text-2xl font-bold mt-1">
+                    {result.seat.questionPaperSet.replace('SET_', 'Set ')}
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)] truncate">
+                    Section {result.examination.section} • {result.examination.facultyName}
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold">Classroom Seat Location</h2>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('2D')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${
-                    viewMode === '2D'
-                      ? 'bg-[var(--accent-primary)] text-white border-transparent'
-                      : 'border-[var(--border-color)] bg-[var(--bg-secondary)]'
-                  }`}
-                >
-                  <Grid className="w-3.5 h-3.5" /> 2D Map
-                </button>
+              <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1 gap-1">
                 <button
                   type="button"
                   onClick={() => setViewMode('3D')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${
+                  className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
                     viewMode === '3D'
-                      ? 'bg-[var(--accent-primary)] text-white border-transparent'
-                      : 'border-[var(--border-color)] bg-[var(--bg-secondary)]'
+                      ? 'bg-[var(--accent-primary)] text-white'
+                      : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  <Box className="w-3.5 h-3.5" /> 3D View
+                  <Box className="w-3.5 h-3.5" /> 3D Experience
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('2D')}
+                  className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
+                    viewMode === '2D'
+                      ? 'bg-[var(--accent-primary)] text-white'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Grid className="w-3.5 h-3.5" /> 2D Layout
                 </button>
               </div>
             </div>
@@ -290,6 +371,7 @@ export default function StudentPortalPage() {
                 targetBench={result.seat.bench}
                 targetChair={result.seat.chair}
                 seatCode={result.seat.seatCode}
+                questionPaperSet={result.seat.questionPaperSet}
               />
             ) : (
               <WebGLErrorBoundary
@@ -302,6 +384,7 @@ export default function StudentPortalPage() {
                     targetBench={result.seat.bench}
                     targetChair={result.seat.chair}
                     seatCode={result.seat.seatCode}
+                    questionPaperSet={result.seat.questionPaperSet}
                   />
                 }
               >

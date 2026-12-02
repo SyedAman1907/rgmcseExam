@@ -7,8 +7,8 @@ Production-grade examination seating allocation, classroom visualization, approv
 
 ## Architecture & Roles
 
-- **Backend (`server/`)**: Node.js, Express, TypeScript, Prisma ORM, PostgreSQL (production) / persistent local repository (`DEV_FIXTURE_MODE=true` for local development when external DB is unreachable), PDFKit, ExcelJS, Pino structured logging.
-- **Frontend (`client/`)**: React 19, Vite, TypeScript, Tailwind CSS v4, TanStack Query, Zustand, Three.js / React Three Fiber (lazy-loaded with automatic 2D WebGL fallback).
+- **Backend (`server/`)**: Node.js, Express, TypeScript, Prisma ORM, PostgreSQL (`${{Postgres.DATABASE_URL}}` with connection pooling, `SELECT 1` readiness, and `LISTEN/NOTIFY` + SSE real-time sync), randomized constraint-based history-aware seating solver, 5-second DB-locked publication scheduler, PDFKit (S-shaped serpentine attendance PDFs), ExcelJS, Pino structured logging.
+- **Frontend (`client/`)**: React 19, Vite, TypeScript, Tailwind CSS v4, TanStack Query with real-time SSE invalidation, Zustand, Three.js / React Three Fiber (mobile-optimized 3D classroom with interactive SVG 2D fallback).
 - **Roles**:
   - **Administrator (`ADMIN`)**: Academic Setup, Faculty Management, Subjects, Faculty–Subject Allocations, Students & Rosters, Classrooms, Examination Creation & Mandatory Approval Queue (`PENDING_APPROVAL` → `APPROVED`), Publication, Reports & Timetable, Audit Logs, Secure Test Data Isolation.
   - **Faculty (`FACULTY`)**: Scoped Subject/Section Portal, Semester Nominal Roster Uploads, Examination Creation & Seating Generation (submits to Admin Approval), Digital Attendance Marking, Authenticated PDF/Excel Reports, Profile & Password Security.

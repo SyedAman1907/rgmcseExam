@@ -33,35 +33,35 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/40 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`${maxWidth} w-full max-h-[90vh] flex flex-col rounded-[22px] border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-xl overflow-hidden`}
+        className={`${maxWidth} w-full h-[100dvh] sm:h-auto sm:max-h-[90dvh] flex flex-col rounded-none sm:rounded-[22px] border-0 sm:border border-[var(--border-color)] bg-[var(--bg-secondary)] shadow-xl overflow-hidden pb-[env(safe-area-inset-bottom)]`}
       >
-        <div className="px-6 py-4 border-b border-[var(--border-color)] flex items-center justify-between shrink-0">
-          <div>
-            <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-color)] flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-semibold tracking-tight truncate">{title}</h2>
             {subtitle && (
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">{subtitle}</p>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-2 rounded-xl hover:bg-[var(--bg-primary)] text-[var(--text-secondary)] transition"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-[var(--bg-primary)] text-[var(--text-secondary)] transition shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-4 text-sm flex-1">{children}</div>
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-sm flex-1">{children}</div>
 
         {footer && (
-          <div className="px-6 py-4 border-t border-[var(--border-color)] bg-[var(--bg-primary)]/40 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+          <div className="px-4 sm:px-6 py-3 sm:py-4 border-t border-[var(--border-color)] bg-[var(--bg-primary)]/40 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             {footer}
           </div>
         )}
