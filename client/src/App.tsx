@@ -5,6 +5,7 @@ import { DashboardLayout } from './layouts/DashboardLayout';
 import { ProtectedRoute } from './routes/ProtectedRoute';
 import LoginPage from './pages/auth/LoginPage';
 import { TextShimmer } from './components/TextShimmer';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 
 const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage'));
 const AcademicSetupPage = lazy(() => import('./pages/admin/AcademicSetupPage'));
@@ -44,7 +45,8 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <Suspense fallback={<PageLoader />}>
+        <AppErrorBoundary>
+          <Suspense fallback={<PageLoader />}>
           <Routes>
             {/* Public Student Seat Finder */}
             <Route path="/" element={<StudentPortalPage />} />
@@ -92,6 +94,7 @@ export default function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
+        </AppErrorBoundary>
       </BrowserRouter>
     </QueryClientProvider>
   );

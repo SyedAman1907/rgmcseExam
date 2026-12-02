@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { API_URL, PUBLIC_API_URL } from '../services/api';
+import { API_URL, PUBLIC_API_URL, refreshAccessToken } from '../services/api';
 import { useAuthStore } from '../stores/authStore';
 
 const EVENT_QUERY_MAP: Record<string, string[][]> = {
@@ -29,14 +29,15 @@ const EVENT_QUERY_MAP: Record<string, string[][]> = {
 
 export function useStaffRealtimeSync() {
   const qc = useQueryClient();
-  const token = useAuthStore((s) => s.accessToken);
+  const user = useAuthStore((s) => s.user);
+  const accessToken = useAuthStore((s) => s.accessToken);
   const hadConnectedOnce = useRef(false);
 
   useEffect(() => {
-    if (!token) return;
+    if (!user || !accessToken) return;
 
-    let es: EventSource | null = null;
     let closed = false;
+    let controller: AbortController | null = null;
     let reconnectTimer: number | null = null;
     let fallbackPoll: number | null = null;
     let retryDelay = 2000;
@@ -49,53 +50,109 @@ export function useStaffRealtimeSync() {
       }
     };
 
-    const connect = () => {
-      if (closed) return;
-      const streamUrl = `${API_URL}/events/stream?token=${encodeURIComponent(token)}`;
-      es = new EventSource(streamUrl);
+    const startFallbackPoll = () => {
+      if (fallbackPoll || closed) return;
+      fallbackPoll = window.setInterval(() => {
+        void qc.invalidateQueries({ refetchType: 'active' });
+      }, 45_000);
+    };
 
-      es.addEventListener('connected', () => {
-        retryDelay = 2000;
-        if (fallbackPoll) {
-          window.clearInterval(fallbackPoll);
-          fallbackPoll = null;
+    const stopFallbackPoll = () => {
+      if (fallbackPoll) {
+        window.clearInterval(fallbackPoll);
+        fallbackPoll = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (closed || reconnectTimer) return;
+      startFallbackPoll();
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        retryDelay = Math.min(30_000, Math.round(retryDelay * 1.5));
+        const currentToken = useAuthStore.getState().accessToken;
+        if (currentToken) {
+          void connect(currentToken);
         }
+      }, retryDelay);
+    };
+
+    const connect = async (tokenToUse: string) => {
+      if (closed) return;
+      controller?.abort();
+      controller = new AbortController();
+
+      try {
+        // Use fetch + Authorization header so JWT is never exposed in URL query params
+        const res = await fetch(`${API_URL}/events/stream`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${tokenToUse}`,
+            Accept: 'text/event-stream',
+          },
+          credentials: 'include',
+          signal: controller.signal,
+        });
+
+        if (res.status === 401 || res.status === 403) {
+          try {
+            const refreshed = await refreshAccessToken();
+            if (!closed) {
+              retryDelay = 2000;
+              void connect(refreshed);
+            }
+          } catch {
+            // Session expired/revoked — stop retrying SSE
+          }
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          scheduleReconnect();
+          return;
+        }
+
+        retryDelay = 2000;
+        stopFallbackPoll();
         if (hadConnectedOnce.current) {
-          // Revalidate active queries after a reconnect
           void qc.invalidateQueries();
         }
         hadConnectedOnce.current = true;
-      });
 
-      for (const eventType of Object.keys(EVENT_QUERY_MAP)) {
-        es.addEventListener(eventType, () => handleEvent(eventType));
-      }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
 
-      es.onerror = () => {
-        es?.close();
-        es = null;
-        if (closed) return;
-        if (!fallbackPoll) {
-          fallbackPoll = window.setInterval(() => {
-            void qc.invalidateQueries({ refetchType: 'active' });
-          }, 45_000);
+        while (!closed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() || '';
+          for (const frame of frames) {
+            const evtLine = frame.split('\n').find((l) => l.startsWith('event: '));
+            if (evtLine) {
+              handleEvent(evtLine.slice(7).trim());
+            }
+          }
         }
-        reconnectTimer = window.setTimeout(() => {
-          retryDelay = Math.min(30_000, retryDelay * 1.5);
-          connect();
-        }, retryDelay);
-      };
+
+        if (!closed) scheduleReconnect();
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'AbortError' || closed) return;
+        scheduleReconnect();
+      }
     };
 
-    connect();
+    void connect(accessToken);
 
     return () => {
       closed = true;
-      es?.close();
+      controller?.abort();
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      if (fallbackPoll) window.clearInterval(fallbackPoll);
+      stopFallbackPoll();
     };
-  }, [token, qc]);
+  }, [user?.id, accessToken, qc]);
 }
 
 export function usePublicRealtimeSync(onExamChanged: () => void) {

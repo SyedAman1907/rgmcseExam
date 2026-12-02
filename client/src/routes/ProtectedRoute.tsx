@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuthStore, UserRole } from '../stores/authStore';
-import { api } from '../services/api';
+import { refreshAccessToken } from '../services/api';
 import { TextShimmer } from '../components/TextShimmer';
 
 interface ProtectedRouteProps {
@@ -10,23 +10,17 @@ interface ProtectedRouteProps {
 
 export function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
   const user = useAuthStore((s) => s.user);
-  const setAuth = useAuthStore((s) => s.setAuth);
-  const [restoring, setRestoring] = useState(!user);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const [restoring, setRestoring] = useState(!user || !accessToken);
 
   useEffect(() => {
-    if (user) {
+    if (user && accessToken) {
       setRestoring(false);
       return;
     }
 
     let cancelled = false;
-    api
-      .post('/auth/refresh')
-      .then((res) => {
-        if (!cancelled && res.data?.data?.accessToken && res.data?.data?.user) {
-          setAuth(res.data.data.user, res.data.data.accessToken);
-        }
-      })
+    refreshAccessToken()
       .catch(() => {
         // No active staff session cookie; fall through to login redirect
       })
@@ -37,7 +31,7 @@ export function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
     return () => {
       cancelled = true;
     };
-  }, [user, setAuth]);
+  }, [user, accessToken]);
 
   if (restoring) {
     return (

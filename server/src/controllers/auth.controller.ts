@@ -19,13 +19,15 @@ function setAuthCookies(res: Response, accessToken: string, refreshToken: string
   res.cookie('accessToken', accessToken, {
     httpOnly: true,
     secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
+    sameSite: 'lax',
+    path: '/',
     maxAge: 15 * 60 * 1000,
   });
   res.cookie('refreshToken', refreshToken, {
     httpOnly: true,
     secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
+    sameSite: 'lax',
+    path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
@@ -83,8 +85,8 @@ export async function logout(req: Request, res: Response, next: NextFunction) {
     if (token) {
       await authService.revokeRefreshToken(token);
     }
-    res.clearCookie('accessToken');
-    res.clearCookie('refreshToken');
+    res.clearCookie('accessToken', { path: '/' });
+    res.clearCookie('refreshToken', { path: '/' });
     return sendSuccess(res, null, 'Logged out successfully');
   } catch (err) {
     next(err);
