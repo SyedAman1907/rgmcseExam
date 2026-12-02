@@ -109,7 +109,7 @@ export function usePublicRealtimeSync(onExamChanged: () => void) {
 
     const connect = () => {
       if (closed) return;
-      es = new EventSource(`${PUBLIC_API_URL}/public/events/stream`);
+      es = new EventSource(`${PUBLIC_API_URL}/public/events/public-stream`);
       const trigger = () => callbackRef.current();
       es.addEventListener('examination.published', trigger);
       es.addEventListener('examination.cancelled', trigger);
