@@ -21,6 +21,7 @@ import {
   CheckSquare,
   Database,
   UserCog,
+  Activity,
 } from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 import { api } from '../services/api';
@@ -64,6 +65,7 @@ export function DashboardLayout() {
     { label: 'Examinations', to: '/admin/examinations', icon: <CalendarDays className="w-4 h-4 shrink-0" /> },
     { label: 'Reports & Timetable', to: '/admin/reports', icon: <FileSpreadsheet className="w-4 h-4 shrink-0" /> },
     { label: 'Audit Logs', to: '/admin/audit-logs', icon: <Shield className="w-4 h-4 shrink-0" /> },
+    { label: 'System Health', to: '/admin/system-health', icon: <Activity className="w-4 h-4 shrink-0" /> },
     { label: 'Data Management', to: '/admin/settings', icon: <Database className="w-4 h-4 shrink-0" /> },
   ];
 

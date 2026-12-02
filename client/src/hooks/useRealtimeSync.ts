@@ -5,7 +5,7 @@ import { useAuthStore } from '../stores/authStore';
 
 const EVENT_QUERY_MAP: Record<string, string[][]> = {
   'student.created': [['students'], ['admin-dashboard'], ['faculty-dashboard'], ['database-status'], ['test-data-preview']],
-  'student.updated': [['students'], ['mapping-roster'], ['examination'], ['database-status']],
+  'student.updated': [['students'], ['mappings'], ['mapping-roster'], ['examination'], ['examinations'], ['timetable-reports'], ['admin-dashboard'], ['faculty-dashboard'], ['database-status']],
   'student.deleted': [['students'], ['admin-dashboard'], ['faculty-dashboard'], ['database-status'], ['test-data-preview']],
   'faculty.created': [['faculty'], ['admin-dashboard'], ['database-status']],
   'faculty.updated': [['faculty'], ['mappings'], ['faculty-dashboard'], ['admin-dashboard'], ['database-status']],

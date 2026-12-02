@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import { env } from './config/env.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { sendError } from './utils/apiResponse.js';
-import healthRoutes from './routes/health.routes.js';
+import healthRoutes, { v1HealthRouter } from './routes/health.routes.js';
+import { metricsMiddleware } from './middleware/metrics.js';
 import authRoutes from './routes/auth.routes.js';
 import academicRoutes from './routes/academic.routes.js';
 import facultyRoutes from './routes/faculty.routes.js';
@@ -50,8 +51,10 @@ export function createApp() {
   app.use(cookieParser());
 
   // Health & readiness (available at both root and /api for deployment probes)
+  app.use(metricsMiddleware);
   app.use('/', healthRoutes);
   app.use('/api', healthRoutes);
+  app.use('/api/v1/health', v1HealthRouter);
 
   // Public routes (no authentication required)
   app.use('/api/public/student', studentPortalRoutes);

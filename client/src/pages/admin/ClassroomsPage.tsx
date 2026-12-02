@@ -76,7 +76,7 @@ export default function ClassroomsPage() {
     setBenchesPerRow(room.benchesPerRow);
     setChairsPerBench(room.chairsPerBench);
     setDefaultSection(room.defaultSection ?? '');
-    setDisabledCodes(room.seats.filter((s) => s.isDisabled).map((s) => s.seatCode));
+    setDisabledCodes((room.seats ?? []).filter((s) => s.isDisabled).map((s) => s.seatCode));
     setError('');
     setModalOpen(true);
   }

@@ -55,6 +55,7 @@ export async function runSchedulerTick(): Promise<void> {
         publicationConfirmed: true,
         publicationTime: { lte: now },
         endTime: { gt: now },
+        seatingAllocations: { some: {} },
       },
       select: { id: true, startTime: true },
     });

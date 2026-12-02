@@ -2,7 +2,11 @@ import { Router, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma.js';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth.js';
 import { sendSuccess } from '../utils/apiResponse.js';
-import { createClassroomWithSeats, checkClassroomAvailability } from '../services/classroom.service.js';
+import {
+  createClassroomWithSeats,
+  updateClassroomWithSeats,
+  checkClassroomAvailability,
+} from '../services/classroom.service.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
@@ -34,7 +38,13 @@ router.get('/', async (_req, res: Response, next: NextFunction) => {
 
     const classrooms = await prisma.classroom.findMany({
       where: { isActive: true },
-      include: { _count: { select: { seats: true } } },
+      include: {
+        seats: {
+          select: { id: true, row: true, bench: true, chair: true, seatCode: true, isDisabled: true },
+          orderBy: [{ row: 'asc' }, { bench: 'asc' }, { chair: 'asc' }],
+        },
+        _count: { select: { seats: true } },
+      },
       orderBy: { roomNumber: 'asc' },
     });
     return sendSuccess(res, classrooms, 'Classrooms retrieved');
@@ -189,8 +199,18 @@ router.patch(
         });
         return sendSuccess(res, room, 'Classroom updated successfully');
       }
+      const updated = await updateClassroomWithSeats(id, req.body);
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'UPDATE_CLASSROOM',
+        entityType: 'Classroom',
+        entityId: id,
+        newValues: updated,
+        requestId: req.requestId,
+      });
       void publishRealtimeEvent('classroom.updated', { entityId: id });
-      return sendSuccess(res, null, 'Classroom updated');
+      return sendSuccess(res, updated, 'Classroom updated successfully');
     } catch (err) {
       next(err);
     }

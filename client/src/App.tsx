@@ -19,6 +19,7 @@ const ExaminationsPage = lazy(() => import('./pages/admin/ExaminationsPage'));
 const ExaminationDetailPage = lazy(() => import('./pages/admin/ExaminationDetailPage'));
 const ReportsPage = lazy(() => import('./pages/admin/ReportsPage'));
 const AuditLogsPage = lazy(() => import('./pages/admin/AuditLogsPage'));
+const SystemHealthPage = lazy(() => import('./pages/admin/SystemHealthPage'));
 const SettingsDataPage = lazy(() => import('./pages/admin/SettingsDataPage'));
 const FacultyDashboardPage = lazy(() => import('./pages/faculty/FacultyDashboardPage'));
 const StudentPortalPage = lazy(() => import('./pages/student/StudentPortalPage'));
@@ -71,6 +72,7 @@ export default function App() {
                 <Route path="/admin/reports" element={<ReportsPage />} />
                 <Route path="/admin/timetable" element={<ReportsPage />} />
                 <Route path="/admin/audit-logs" element={<AuditLogsPage />} />
+                <Route path="/admin/system-health" element={<SystemHealthPage />} />
                 <Route path="/admin/settings" element={<SettingsDataPage />} />
               </Route>
             </Route>
