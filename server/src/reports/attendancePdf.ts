@@ -30,6 +30,7 @@ export interface AttendancePdfMeta {
   totalStudents?: number;
   presentCount?: number;
   absentCount?: number;
+  isDraft?: boolean;
 }
 
 function loadBrandingLogo(fileName: string): Buffer | null {
@@ -144,11 +145,16 @@ export function generateAttendancePdf(
         });
 
       const titleY = Math.max(doc.y + 6, topY + 50);
+      const titleText =
+        options?.titleOverride ||
+        (meta.isDraft
+          ? 'EXAMINATION ATTENDANCE REGISTER — DRAFT (NOT VERIFIED)'
+          : 'EXAMINATION ATTENDANCE REGISTER');
       doc
         .fontSize(10.5)
         .font('Helvetica-Bold')
-        .fillColor('#000000')
-        .text(options?.titleOverride || 'EXAMINATION ATTENDANCE SHEET', 36, titleY, {
+        .fillColor(meta.isDraft ? '#B45309' : '#000000')
+        .text(titleText, 36, titleY, {
           width: 523,
           align: 'center',
         });

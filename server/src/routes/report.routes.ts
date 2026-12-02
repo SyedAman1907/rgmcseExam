@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { Router, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma.js';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth.js';
@@ -178,6 +179,9 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
 
     const firstSec = exam.sections.find((s) => allowedSectionIds.includes(s.sectionId));
     const classrooms = [...new Set(allocations.map((a) => a.classroom.roomNumber))].join(', ');
+    const isDraft = !['APPROVED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED'].includes(
+      exam.status
+    );
 
     const pdfBuffer = await generateAttendancePdf(
       {
@@ -195,6 +199,7 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
         sectionName: firstSec?.section.name ?? 'All Sections',
         facultyName: firstSec?.facultyNameSnapshot ?? 'Assigned Faculty',
         classroomName: classrooms || 'Assigned Classroom',
+        isDraft,
       },
       allocations.map((a) => ({
         registrationNumber: a.student.registrationNumber,
@@ -211,9 +216,219 @@ router.get('/examinations/:examId/attendance.pdf', async (req: AuthenticatedRequ
     const secSlug = (firstSec?.section.name ?? 'ALL').replace(/[^A-Za-z0-9-]/g, '');
     const unitSlug = exam.examType.replace(/[^A-Za-z0-9]/g, '');
     const dateSlug = exam.examDate.toISOString().slice(0, 10);
+    const fileName = `Attendance_${abbr}_${unitSlug}_${secSlug}_${dateSlug}.pdf`;
+    const disposition = req.query.preview === '1' || req.query.preview === 'true' ? 'inline' : 'attachment';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="Attendance_${abbr}_${secSlug}_${unitSlug}_${dateSlug}.pdf"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${fileName}"`);
     return res.send(pdfBuffer);
+  } catch (err) {
+    next(err);
+  }
+});
+
+function buildZipArchive(files: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, 'utf8');
+    const crc = zlib.crc32(file.data);
+    const compressed = zlib.deflateRawSync(file.data);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(8, 8); // deflate
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc >>> 0, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(file.data.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(crc >>> 0, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(file.data.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(0, 4);
+  endRecord.writeUInt16LE(0, 6);
+  endRecord.writeUInt16LE(files.length, 8);
+  endRecord.writeUInt16LE(files.length, 10);
+  endRecord.writeUInt32LE(centralBuf.length, 12);
+  endRecord.writeUInt32LE(offset, 16);
+  endRecord.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, endRecord]);
+}
+
+router.get('/examinations/:examId/attendance-sections', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const examId = String(req.params.examId);
+    const exam = await prisma.examination.findUnique({
+      where: { id: examId },
+      include: {
+        subject: true,
+        sections: { include: { section: true } },
+      },
+    });
+    if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+    if (req.user!.role === 'FACULTY' && !exam.sections.some((s) => s.facultyUserId === req.user!.sub)) {
+      throw new AppError(403, 'FORBIDDEN', 'You are not authorized to view this examination.');
+    }
+
+    const visibleSections =
+      req.user!.role === 'FACULTY'
+        ? exam.sections.filter((s) => s.facultyUserId === req.user!.sub)
+        : exam.sections;
+
+    const allocs = await prisma.seatingAllocation.findMany({
+      where: {
+        examinationId: examId,
+        sectionId: { in: visibleSections.map((s) => s.sectionId) },
+        allocationVersion: { isCurrent: true },
+      },
+      include: { classroom: { select: { roomNumber: true } } },
+    });
+
+    const isDraft = !['APPROVED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED'].includes(exam.status);
+    const abbr = (exam.subject.abbreviation || exam.subject.code || 'EXAM').replace(/[^A-Za-z0-9]/g, '');
+    const unitSlug = exam.examType.replace(/[^A-Za-z0-9]/g, '');
+    const dateSlug = exam.examDate.toISOString().slice(0, 10);
+
+    const items = visibleSections.map((sec) => {
+      const secAllocs = allocs.filter((a) => a.sectionId === sec.sectionId);
+      const secSlug = sec.section.name.replace(/[^A-Za-z0-9-]/g, '');
+      return {
+        sectionId: sec.sectionId,
+        sectionName: sec.section.name,
+        facultyName: sec.facultyNameSnapshot,
+        classroomNames: [...new Set(secAllocs.map((a) => a.classroom.roomNumber))],
+        studentCount: secAllocs.length,
+        isDraft,
+        fileName: `Attendance_${abbr}_${unitSlug}_${secSlug}_${dateSlug}.pdf`,
+      };
+    });
+
+    return res.json({ success: true, data: items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/examinations/:examId/attendance.zip', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const examId = String(req.params.examId);
+    const exam = await prisma.examination.findUnique({
+      where: { id: examId },
+      include: {
+        subject: true,
+        cohort: { include: { academicYear: true } },
+        sections: { include: { section: true } },
+      },
+    });
+    if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+    if (req.user!.role === 'FACULTY' && !exam.sections.some((s) => s.facultyUserId === req.user!.sub)) {
+      throw new AppError(403, 'FORBIDDEN', 'You are not authorized to download these reports.');
+    }
+
+    const visibleSections =
+      req.user!.role === 'FACULTY'
+        ? exam.sections.filter((s) => s.facultyUserId === req.user!.sub)
+        : exam.sections;
+
+    const allocs = await prisma.seatingAllocation.findMany({
+      where: {
+        examinationId: examId,
+        sectionId: { in: visibleSections.map((s) => s.sectionId) },
+        allocationVersion: { isCurrent: true },
+      },
+      include: {
+        student: { select: { registrationNumber: true, fullName: true } },
+        classroom: { select: { roomNumber: true } },
+      },
+    });
+
+    if (allocs.length === 0) {
+      throw new AppError(400, 'NO_ALLOCATIONS', 'Seating allocation is missing. Generate seating first.');
+    }
+
+    const isDraft = !['APPROVED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED'].includes(exam.status);
+    const abbr = (exam.subject.abbreviation || exam.subject.code || 'EXAM').replace(/[^A-Za-z0-9]/g, '');
+    const unitSlug = exam.examType.replace(/[^A-Za-z0-9]/g, '');
+    const dateSlug = exam.examDate.toISOString().slice(0, 10);
+
+    const files: Array<{ name: string; data: Buffer }> = [];
+    for (const sec of visibleSections) {
+      const secAllocs = allocs.filter((a) => a.sectionId === sec.sectionId);
+      if (secAllocs.length === 0) continue;
+      const classrooms = [...new Set(secAllocs.map((a) => a.classroom.roomNumber))].join(', ');
+      const pdfBuffer = await generateAttendancePdf(
+        {
+          examTitle: exam.title,
+          examUnit: exam.examType.replace(/_/g, ' '),
+          academicYear: exam.cohort.academicYear.name,
+          studentYear: exam.cohort.studentYear.replace('_YEAR', ' Year'),
+          semester: exam.cohort.semester.replace('_SEMESTER', ' Semester'),
+          subjectName: exam.subject.name,
+          subjectCode: exam.subject.code,
+          examDate: formatIstDate(exam.examDate),
+          session: exam.session,
+          startTime: formatIstTime(exam.startTime),
+          endTime: formatIstTime(exam.endTime),
+          sectionName: sec.section.name,
+          facultyName: sec.facultyNameSnapshot,
+          classroomName: classrooms || 'Assigned Classroom',
+          isDraft,
+        },
+        secAllocs.map((a) => ({
+          registrationNumber: a.student.registrationNumber,
+          studentName: a.student.fullName,
+          row: a.row,
+          bench: a.bench,
+          chair: a.chair,
+          questionPaperSet: a.questionPaperSet,
+          attendanceStatus: a.attendanceStatus,
+        }))
+      );
+      const secSlug = sec.section.name.replace(/[^A-Za-z0-9-]/g, '');
+      files.push({
+        name: `Attendance_${abbr}_${unitSlug}_${secSlug}_${dateSlug}.pdf`,
+        data: pdfBuffer,
+      });
+    }
+
+    const zipBuffer = buildZipArchive(files);
+    const zipName = `Attendance_${abbr}_${unitSlug}_${dateSlug}.zip`;
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${zipName}"`);
+    return res.send(zipBuffer);
   } catch (err) {
     next(err);
   }

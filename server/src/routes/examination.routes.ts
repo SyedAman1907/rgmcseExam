@@ -7,6 +7,7 @@ import { sendSuccess } from '../utils/apiResponse.js';
 import {
   createExamination,
   generateSeatingForExamination,
+  regenerateSectionSeating,
   verifyExaminationAllocation,
 } from '../services/examination.service.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -703,6 +704,54 @@ router.post(
         report,
         report.verified ? 'Allocation Verified Successfully' : 'Allocation Verification Failed'
       );
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Regenerate seating for a single affected section
+router.post(
+  '/:id/regenerate-section',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const sectionId = String(req.body?.sectionId || '').trim();
+      if (!sectionId) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'sectionId is required to regenerate a section.');
+      }
+      const result = await regenerateSectionSeating(id, sectionId, req.user!.sub, req.user!.role);
+      await recordAuditLog({
+        actorId: req.user!.sub,
+        actorRole: req.user!.role,
+        action: 'REGENERATE_SECTION_SEATING',
+        entityType: 'Examination',
+        entityId: id,
+        newValues: { sectionId, versionNumber: result.version.versionNumber },
+        requestId: req.requestId,
+      });
+      void publishRealtimeEvent('seating.generated', { entityId: id });
+      void publishRealtimeEvent('examination.updated', { entityId: id });
+      return sendSuccess(res, result, 'Section seating regenerated cleanly');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Get detailed conflicts & per-section verification summary
+router.get(
+  '/:id/conflicts',
+  authorize('ADMIN', 'FACULTY'),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      if (isDevFixtureMode()) {
+        return sendSuccess(res, { totalMandatoryConflicts: 0, conflicts: [], sectionSummaries: [] }, 'Conflicts retrieved');
+      }
+      const report = await verifyExaminationAllocation(id, req.user!.sub);
+      return sendSuccess(res, report, 'Detailed conflict inspection retrieved');
     } catch (err) {
       next(err);
     }

@@ -65,10 +65,14 @@ export default function StudentPortalPage() {
       setResult(payload);
     } catch (err: unknown) {
       if (!silent) {
-        const msg =
-          (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data
-            ?.error?.message || 'Unable to retrieve seating information. Please try again.';
-        setError(msg);
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        const serverMsg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data
+          ?.error?.message;
+        setError(
+          status === 503 || !status
+            ? "We couldn't retrieve your examination details right now. Please try again."
+            : serverMsg || "We couldn't retrieve your examination details right now. Please try again."
+        );
       }
     } finally {
       if (!silent) setLoading(false);
@@ -187,8 +191,28 @@ export default function StudentPortalPage() {
         </form>
 
         {error && (
-          <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-[var(--error)] text-sm">
-            {error}
+          <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-[var(--error)] text-sm flex flex-wrap items-center justify-between gap-3">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void performLookup(regInput, false)}
+              className="px-3 py-1.5 rounded-lg bg-[#007AFF] text-white text-xs font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {result?.state === 'DATABASE_UNAVAILABLE' && (
+          <div className="p-6 rounded-2xl border border-red-500/30 bg-red-500/5 flex flex-wrap items-center justify-between gap-3 text-sm">
+            <span>We couldn't retrieve your examination details right now. Please try again.</span>
+            <button
+              type="button"
+              onClick={() => void performLookup(regInput || result.registrationNumber, false)}
+              className="px-4 py-2 rounded-xl bg-[#007AFF] text-white text-xs font-semibold"
+            >
+              Retry
+            </button>
           </div>
         )}
 
@@ -198,11 +222,11 @@ export default function StudentPortalPage() {
               Examination Cancelled
             </h2>
             <p className="text-sm text-[var(--text-secondary)]">
-              The upcoming examination ({result.subject?.name} • {result.subject?.code}) for{' '}
+              Your examination ({result.subject?.name} • {result.subject?.code}) for{' '}
               <span className="font-mono font-semibold text-[var(--text-primary)]">
                 {result.registrationNumber}
               </span>{' '}
-              has been cancelled.
+              has been cancelled. Take a little time to relax and prepare for your next examination.
             </p>
             {result.cancelReason && (
               <p className="text-xs text-[var(--text-secondary)]">Reason: {result.cancelReason}</p>
@@ -250,24 +274,30 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED') && (
+        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED' || result?.state === 'PENDING_APPROVAL') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
             <div className="flex items-center gap-2 font-semibold text-lg">
               <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
               Get ready to shine!
             </div>
             <p className="text-sm text-[var(--text-secondary)]">
-              Your examination ({result.subject?.name} • {result.subject?.code}) is coming up. Your
-              seat details will be available at the scheduled publication time.
-            </p>
-            <p className="text-sm">
-              Scheduled Publication Time:{' '}
-              <span className="font-semibold tabular-nums">
-                {new Date(result.publicationTime).toLocaleString('en-IN', {
-                  timeZone: 'Asia/Kolkata',
-                })}
+              {result.studentName ? `${result.studentName} (${result.registrationNumber}) — ` : ''}
+              Your seating arrangement for {result.subject?.name} ({result.subject?.code}) will be available at{' '}
+              <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+                {result.publicationTime
+                  ? `${new Date(result.publicationTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
+                  : 'the scheduled publication time'}
               </span>
+              .
             </p>
+            {result.startTime && (
+              <p className="text-xs text-[var(--text-secondary)]">
+                Examination Start Time:{' '}
+                <span className="font-medium text-[var(--text-primary)]">
+                  {new Date(result.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                </span>
+              </p>
+            )}
             {countdownText && (
               <div className="pt-2 flex items-center gap-2 text-xs text-[var(--accent-primary)] font-semibold">
                 <span>Seat details will appear automatically in:</span>
@@ -291,12 +321,34 @@ export default function StudentPortalPage() {
 
         {(result?.state === 'EXAM_COMPLETED' || result?.state === 'COMPLETED') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
-            <h2 className="text-lg font-semibold">Well done!</h2>
+            <h2 className="text-lg font-semibold">Great work!</h2>
             <p className="text-sm text-[var(--text-secondary)]">
-              Your examination has ended. Great effort! Wishing you the best for your results.
+              Your examination has been completed. Keep learning and keep growing.
             </p>
           </div>
         )}
+
+        {result &&
+          ![
+            'STUDENT_NOT_FOUND',
+            'ALLOCATION_PENDING',
+            'NO_EXAM_SCHEDULED',
+            'AWAITING_PUBLICATION',
+            'NOT_YET_PUBLISHED',
+            'PENDING_APPROVAL',
+            'EXAM_CANCELLED',
+            'CANCELLED',
+            'EXAM_COMPLETED',
+            'COMPLETED',
+            'VISIBILITY_CLOSED',
+            'SEAT_AVAILABLE',
+            'SEATING_AVAILABLE',
+            'DATABASE_UNAVAILABLE',
+          ].includes(result.state) && (
+            <div className="p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-sm text-[var(--text-secondary)]">
+              Status ({result.state}) for {result.registrationNumber}. Please check back shortly.
+            </div>
+          )}
 
         {result?.state === 'VISIBILITY_CLOSED' && (
           <div className="p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-sm text-[var(--text-secondary)]">

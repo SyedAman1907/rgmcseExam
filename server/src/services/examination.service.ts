@@ -553,12 +553,32 @@ export async function generateSeatingForExamination(
   );
 }
 
+export interface ConflictStudentDetail {
+  fullName: string;
+  registrationNumber: string;
+  row: number;
+  bench: number;
+  chair: number;
+  seatCode: string;
+  questionPaperSet: string;
+}
+
 export interface VerificationConflictItem {
+  conflictId?: string;
   type: string;
+  subject?: string;
+  examUnit?: string;
+  sectionId?: string;
+  sectionName?: string;
+  group?: string;
   registrationNumber?: string;
   seatCode?: string;
   roomNumber?: string;
+  student1?: ConflictStudentDetail;
+  student2?: ConflictStudentDetail;
   message: string;
+  explanation?: string;
+  recommendedResolution?: string;
 }
 
 export async function verifyExaminationAllocation(
@@ -569,7 +589,8 @@ export async function verifyExaminationAllocation(
   const exam = await prisma.examination.findUnique({
     where: { id: examinationId },
     include: {
-      sections: true,
+      subject: { select: { name: true, code: true } },
+      sections: { include: { section: { select: { id: true, name: true, group: true } } } },
       reservations: {
         where: { status: 'ACTIVE' },
         include: { classroom: true },
@@ -595,6 +616,7 @@ export async function verifyExaminationAllocation(
     where: { examinationId, allocationVersionId: currentVersion.id },
     include: {
       student: { select: { id: true, registrationNumber: true, fullName: true, isActive: true } },
+      section: { select: { id: true, name: true, group: true } },
       seat: {
         select: {
           id: true,
@@ -922,6 +944,7 @@ export async function verifyExaminationAllocation(
       status: 'ACTIVE',
       startTime: { lt: exam.endTime },
       endTime: { gt: exam.startTime },
+      examination: { status: { notIn: ['CANCELLED', 'REJECTED'] } },
     },
   });
   if (classroomConflicts > 0) {
@@ -985,6 +1008,60 @@ export async function verifyExaminationAllocation(
     SET_C: allocations.filter((a) => a.questionPaperSet === 'SET_C').length,
   };
 
+  const subjectLabel = `${exam.subject.name} (${exam.subject.code})`;
+  const examUnitLabel = exam.examType.replace(/_/g, ' ');
+  const sectionById = new Map(exam.sections.map((s) => [s.sectionId, s]));
+
+  const enrichedConflicts = conflicts.slice(0, 50).map((c, idx) => {
+    const matchedAlloc = allocations.find(
+      (a) =>
+        (c.seatCode && (a.seatCode === c.seatCode || c.seatCode.startsWith(`${a.seatCode} `))) ||
+        (c.registrationNumber && c.registrationNumber.includes(a.student.registrationNumber))
+    );
+    const secMeta = matchedAlloc ? sectionById.get(matchedAlloc.sectionId) : exam.sections[0];
+    return {
+      ...c,
+      conflictId: `CONF-${String(idx + 1).padStart(3, '0')}`,
+      subject: subjectLabel,
+      examUnit: examUnitLabel,
+      sectionId: matchedAlloc?.sectionId ?? secMeta?.sectionId,
+      sectionName: matchedAlloc?.section?.name ?? secMeta?.section?.name,
+      group: matchedAlloc?.section?.group ?? secMeta?.section?.group,
+      explanation: c.explanation || c.message,
+      recommendedResolution:
+        c.recommendedResolution ||
+        (c.type.includes('ADJACENT')
+          ? 'Regenerate the affected section so adjacent seats receive distinct question paper sets.'
+          : c.type.includes('CLASSROOM')
+            ? 'Adjust the examination time window or assign a non-overlapping classroom.'
+            : 'Regenerate seating and re-run independent verification.'),
+    };
+  });
+
+  const sectionSummaries = exam.sections.map((sec) => {
+    const secAllocs = allocations.filter((a) => a.sectionId === sec.sectionId);
+    const secExpected = [...eligibleMap.values()].filter((e) => e.sectionId === sec.sectionId).length;
+    const secRooms = [...new Set(secAllocs.map((a) => a.classroom.roomNumber))];
+    const secConfs = enrichedConflicts.filter((c) => c.sectionId === sec.sectionId);
+    return {
+      sectionId: sec.sectionId,
+      sectionName: sec.section.name,
+      group: sec.section.group,
+      facultyName: sec.facultyNameSnapshot,
+      roomNumbers: secRooms,
+      expectedStudents: secExpected,
+      allocatedStudents: secAllocs.length,
+      missingStudents: Math.max(0, secExpected - secAllocs.length),
+      conflictCount: secConfs.length,
+      setDistribution: {
+        SET_A: secAllocs.filter((a) => a.questionPaperSet === 'SET_A').length,
+        SET_B: secAllocs.filter((a) => a.questionPaperSet === 'SET_B').length,
+        SET_C: secAllocs.filter((a) => a.questionPaperSet === 'SET_C').length,
+      },
+      verified: secConfs.length === 0 && secAllocs.length === secExpected,
+    };
+  });
+
   const verifiedAt = new Date().toISOString();
   const report = {
     verified: totalMandatoryConflicts === 0,
@@ -1020,7 +1097,8 @@ export async function verifyExaminationAllocation(
     mappingViolations,
     previousSeatRepetitions,
     setDistribution,
-    conflicts: conflicts.slice(0, 50),
+    sectionSummaries,
+    conflicts: enrichedConflicts,
   };
 
   await prisma.allocationVersion.update({
@@ -1039,4 +1117,200 @@ export async function verifyExaminationAllocation(
   }
 
   return report;
+}
+
+export async function regenerateSectionSeating(
+  examinationId: string,
+  sectionId: string,
+  generatedById: string,
+  actorRole?: string
+) {
+  return prisma.$transaction(
+    async (tx) => {
+      const exam = await tx.examination.findUnique({
+        where: { id: examinationId },
+        include: {
+          sections: true,
+          reservations: { where: { status: 'ACTIVE' }, include: { classroom: true } },
+          allocationVersions: { where: { isCurrent: true }, take: 1 },
+        },
+      });
+      if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+      if (
+        ['PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(
+          exam.status
+        )
+      ) {
+        throw new AppError(
+          409,
+          'EXAM_LOCKED',
+          'Cannot regenerate section seating after publication or completion.'
+        );
+      }
+      if (
+        actorRole === 'FACULTY' &&
+        !exam.sections.some((s) => s.sectionId === sectionId && s.facultyUserId === generatedById)
+      ) {
+        throw new AppError(403, 'FORBIDDEN', 'You can only regenerate your assigned section.');
+      }
+
+      const currentVersion = exam.allocationVersions[0];
+      if (!currentVersion) {
+        return generateSeatingInTx(tx, examinationId, generatedById, undefined, actorRole);
+      }
+
+      const existingAllocs = await tx.seatingAllocation.findMany({
+        where: { examinationId, allocationVersionId: currentVersion.id },
+      });
+      const otherAllocs = existingAllocs.filter((a) => a.sectionId !== sectionId);
+      const targetPrevAllocs = existingAllocs.filter((a) => a.sectionId === sectionId);
+      const occupiedSeatIds = new Set(otherAllocs.map((a) => a.seatId));
+
+      // Retrieve latest permanent roster for the target section
+      const mappings = await tx.facultySubjectMapping.findMany({
+        where: { cohortId: exam.cohortId, subjectId: exam.subjectId, sectionId, isActive: true },
+        include: {
+          rosterMemberships: {
+            include: { student: { select: { id: true, isActive: true } } },
+          },
+        },
+      });
+      const targetStudentIds = [
+        ...new Set(
+          mappings.flatMap((m) =>
+            m.rosterMemberships.filter((rm) => rm.student.isActive).map((rm) => rm.studentId)
+          )
+        ),
+      ];
+      if (targetStudentIds.length === 0) {
+        throw new AppError(422, 'EMPTY_ROSTER', 'No active students found in the selected section roster.');
+      }
+
+      const classroomIds = exam.reservations.map((r) => r.classroomId);
+      const freeSeats = await tx.classroomSeat.findMany({
+        where: {
+          classroomId: { in: classroomIds },
+          isDisabled: false,
+          id: { notIn: [...occupiedSeatIds] },
+        },
+      });
+      const freeSeatIds = new Set(freeSeats.map((s) => s.id));
+      const adjacencies = await tx.seatAdjacency.findMany({
+        where: {
+          classroomId: { in: classroomIds },
+          seatId: { in: [...freeSeatIds] },
+          adjacentSeatId: { in: [...freeSeatIds] },
+        },
+      });
+
+      const priorAllocs = await tx.seatingAllocation.findMany({
+        where: {
+          studentId: { in: targetStudentIds },
+          allocationVersion: { isCurrent: true },
+          examination: {
+            subjectId: exam.subjectId,
+            id: { not: examinationId },
+            status: { notIn: ['CANCELLED', 'REJECTED', 'DRAFT'] },
+          },
+        },
+        include: { examination: { select: { startTime: true } } },
+      });
+
+      const currentExamOrder = new Date(exam.startTime).getTime();
+      const historyByStudent = new Map<string, StudentHistoryEntry>();
+      for (const sId of targetStudentIds) {
+        const recs = priorAllocs
+          .filter((p) => p.studentId === sId)
+          .sort((a, b) => a.examination.startTime.getTime() - b.examination.startTime.getTime());
+        const prior = recs.filter((r) => r.examination.startTime.getTime() < currentExamOrder);
+        const sub = recs.filter((r) => r.examination.startTime.getTime() > currentExamOrder);
+        const setCounts: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
+        for (const r of prior) setCounts[r.questionPaperSet] += 1;
+        historyByStudent.set(sId, {
+          previousSet: prior[prior.length - 1]?.questionPaperSet ?? null,
+          nextSet: sub[0]?.questionPaperSet ?? null,
+          setCounts,
+          lastSeatId: prior[prior.length - 1]?.seatId ?? null,
+          previousSeatIds: prior.map((r) => r.seatId),
+        });
+      }
+
+      const prevArr = new Map(
+        targetPrevAllocs.map((a) => [a.studentId, { seatId: a.seatId, questionPaperSet: a.questionPaperSet }])
+      );
+      const randomSeed = crypto.randomBytes(16).toString('hex');
+      const { allocations: newSectionAllocs, seedUsed } = computeSeatingAllocation({
+        students: targetStudentIds.map((studentId) => ({
+          studentId,
+          sectionId,
+          history: historyByStudent.get(studentId),
+        })),
+        seats: freeSeats,
+        adjacencies,
+        seed: randomSeed,
+        previousArrangement: prevArr,
+      });
+
+      await tx.allocationVersion.updateMany({
+        where: { examinationId, isCurrent: true },
+        data: { isCurrent: false },
+      });
+
+      const lastVersion = await tx.allocationVersion.findFirst({
+        where: { examinationId },
+        orderBy: { versionNumber: 'desc' },
+      });
+
+      const combined = [
+        ...otherAllocs.map((a) => ({
+          studentId: a.studentId,
+          sectionId: a.sectionId,
+          classroomId: a.classroomId,
+          seatId: a.seatId,
+          row: a.row,
+          bench: a.bench,
+          chair: a.chair,
+          seatCode: a.seatCode,
+          questionPaperSet: a.questionPaperSet,
+        })),
+        ...newSectionAllocs,
+      ];
+
+      const setDistribution: Record<QuestionPaperSet, number> = {
+        SET_A: combined.filter((a) => a.questionPaperSet === 'SET_A').length,
+        SET_B: combined.filter((a) => a.questionPaperSet === 'SET_B').length,
+        SET_C: combined.filter((a) => a.questionPaperSet === 'SET_C').length,
+      };
+
+      const version = await tx.allocationVersion.create({
+        data: {
+          examinationId,
+          versionNumber: (lastVersion?.versionNumber ?? 0) + 1,
+          generatedById,
+          randomSeed: seedUsed,
+          studentSnapshot: currentVersion.studentSnapshot as Prisma.InputJsonValue,
+          classroomSnapshot: currentVersion.classroomSnapshot as Prisma.InputJsonValue,
+          setDistribution,
+          validationResult: { verified: false, valid: true } as unknown as Prisma.InputJsonValue,
+          isCurrent: true,
+        },
+      });
+
+      await tx.seatingAllocation.createMany({
+        data: combined.map((a) => ({
+          examinationId,
+          allocationVersionId: version.id,
+          ...a,
+        })),
+      });
+
+      await tx.examination.update({
+        where: { id: examinationId },
+        data: { status: 'PENDING_REVIEW', publicationConfirmed: false, rejectionReason: null },
+      });
+
+      return { version, totalAllocated: combined.length, setDistribution };
+    },
+    { timeout: 60000 }
+  );
 }

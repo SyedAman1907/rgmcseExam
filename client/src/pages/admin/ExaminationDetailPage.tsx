@@ -159,6 +159,22 @@ export default function ExaminationDetailPage() {
     queryFn: async () => (await api.get(`/examinations/${id}`)).data.data,
   });
 
+  const { data: attendanceSections = [] } = useQuery<
+    Array<{
+      sectionId: string;
+      sectionName: string;
+      facultyName: string;
+      classroomNames: string[];
+      studentCount: number;
+      isDraft: boolean;
+      fileName: string;
+    }>
+  >({
+    queryKey: ['examination-attendance-sections', id],
+    enabled: Boolean(id),
+    queryFn: async () => (await api.get(`/reports/examinations/${id}/attendance-sections`)).data.data ?? [],
+  });
+
   const sortedAllocations = useMemo(() => {
     if (!exam?.allocations) return [];
     // Physical row-wise S-shaped serpentine order
@@ -188,6 +204,7 @@ export default function ExaminationDetailPage() {
     try {
       await fn();
       await qc.invalidateQueries({ queryKey: ['examination', id] });
+      await qc.invalidateQueries({ queryKey: ['examination-attendance-sections', id] });
       await qc.invalidateQueries({ queryKey: ['examinations'] });
       await qc.invalidateQueries({ queryKey: ['admin-dashboard'] });
       await qc.invalidateQueries({ queryKey: ['faculty-dashboard'] });
@@ -468,10 +485,22 @@ export default function ExaminationDetailPage() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={() =>
+              void downloadAuthenticatedFile(
+                `/reports/examinations/${exam.id}/attendance.zip`,
+                `Attendance_${exam.subjectCode}_${exam.examType}.zip`
+              )
+            }
+            className="h-9 px-3 rounded-xl bg-[#007AFF] text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <FileDown className="w-3.5 h-3.5" /> Download All PDFs (ZIP)
+          </button>
+          <button
+            type="button"
             onClick={() => void downloadAuthenticatedFile(`/reports/examinations/${exam.id}/attendance.pdf`, `attendance-${exam.id}.pdf`)}
             className="h-9 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-xs font-medium flex items-center gap-1.5 hover:border-[var(--accent-primary)]"
           >
-            <FileDown className="w-3.5 h-3.5" /> Attendance PDF
+            <FileDown className="w-3.5 h-3.5" /> Combined PDF
           </button>
           <button
             type="button"
@@ -656,6 +685,39 @@ export default function ExaminationDetailPage() {
               targetChair={target3DAlloc.chair}
               seatCode={target3DAlloc.seatCode}
             />
+          )}
+
+          {tab === 'ATTENDANCE' && attendanceSections.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {attendanceSections.map((sec) => (
+                <div
+                  key={sec.sectionId}
+                  className="p-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/40 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <div className="font-semibold">
+                      Section {sec.sectionName}{' '}
+                      {sec.isDraft && <span className="text-amber-600">(DRAFT)</span>}
+                    </div>
+                    <div className="text-[var(--text-secondary)]">
+                      {sec.facultyName} · Room {sec.classroomNames.join(', ') || 'TBA'} · {sec.studentCount} students
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadAuthenticatedFile(
+                        `/reports/examinations/${exam.id}/attendance.pdf?sectionId=${sec.sectionId}`,
+                        sec.fileName
+                      )
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-[#007AFF] text-white font-semibold shrink-0"
+                  >
+                    PDF
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
 
           {sortedAllocations.length === 0 ? (
