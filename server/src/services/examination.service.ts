@@ -28,6 +28,43 @@ export interface CreateExaminationInput {
   createdByRole?: string;
 }
 
+const SECTION_DEFAULT_ROOM: Record<string, string> = {
+  A1: '3010',
+  A2: '3020',
+  A3: '3030',
+  A4: '3040',
+  A5: '3050',
+  A6: '3060',
+};
+
+async function resolveSectionClassroomMap(
+  tx: Prisma.TransactionClient,
+  sectionIds: string[]
+) {
+  const sections = await tx.section.findMany({
+    where: { id: { in: sectionIds } },
+    include: { defaultClassroom: true },
+  });
+  const roomNumbersNeeded = sections
+    .filter((s) => !s.defaultClassroom)
+    .map((s) => SECTION_DEFAULT_ROOM[s.name])
+    .filter(Boolean);
+  const fallbackRooms =
+    roomNumbersNeeded.length > 0
+      ? await tx.classroom.findMany({ where: { roomNumber: { in: roomNumbersNeeded }, isActive: true } })
+      : [];
+  const fallbackByNumber = new Map(fallbackRooms.map((r) => [r.roomNumber, r]));
+
+  const map = new Map<string, { sectionName: string; classroomId: string; roomNumber: string }>();
+  for (const s of sections) {
+    const cls = s.defaultClassroom ?? fallbackByNumber.get(SECTION_DEFAULT_ROOM[s.name] || '');
+    if (cls) {
+      map.set(s.id, { sectionName: s.name, classroomId: cls.id, roomNumber: cls.roomNumber });
+    }
+  }
+  return map;
+}
+
 export async function generateSeatingInTx(
   tx: Prisma.TransactionClient,
   examinationId: string,
@@ -208,17 +245,86 @@ export async function generateSeatingInTx(
   }
 
   const randomSeed = seed || crypto.randomBytes(16).toString('hex');
-  const { allocations, setDistribution, validationResult, seedUsed } = computeSeatingAllocation({
-    students: studentSnapshot.map((s) => ({
-      studentId: s.studentId,
-      sectionId: s.sectionId,
-      history: historyByStudent.get(s.studentId),
-    })),
-    seats,
-    adjacencies,
-    seed: randomSeed,
-    previousArrangement,
-  });
+  const sectionClassroomMap = await resolveSectionClassroomMap(tx, sectionIds);
+
+  // Allocate each section strictly into its own permanent classroom (A1->3010 ... A6->3060)
+  const allocations: ReturnType<typeof computeSeatingAllocation>['allocations'] = [];
+  const setDistribution: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
+  let totalAdjacentConflicts = 0;
+  let totalConsecutiveReps = 0;
+  let totalDuplicateSeats = 0;
+  let totalDuplicateStudents = 0;
+  let totalUnallocated = 0;
+
+  for (const secId of sectionIds) {
+    const secStudents = studentSnapshot.filter((s) => s.sectionId === secId);
+    if (secStudents.length === 0) continue;
+
+    const permRoom = sectionClassroomMap.get(secId);
+    const targetClassroomIds = permRoom ? [permRoom.classroomId] : classroomIds;
+    if (permRoom && !classroomIds.includes(permRoom.classroomId)) {
+      throw new AppError(
+        409,
+        'CLASSROOM_MAPPING_MISMATCH',
+        `Section ${permRoom.sectionName} must be allocated to its permanent classroom ${permRoom.roomNumber}.`
+      );
+    }
+
+    const roomSeats = seats.filter((s) => targetClassroomIds.includes(s.classroomId));
+    const roomSeatIds = new Set(roomSeats.map((s) => s.id));
+    const roomAdj = adjacencies.filter(
+      (a) => roomSeatIds.has(a.seatId) && roomSeatIds.has(a.adjacentSeatId)
+    );
+
+    if (secStudents.length > roomSeats.length) {
+      throw new AppError(
+        409,
+        'INSUFFICIENT_CAPACITY',
+        `Section ${permRoom?.sectionName ?? secId} has ${secStudents.length} students, exceeding classroom ${permRoom?.roomNumber ?? ''} usable capacity (${roomSeats.length}).`
+      );
+    }
+
+    const secResult = computeSeatingAllocation({
+      students: secStudents.map((s) => ({
+        studentId: s.studentId,
+        sectionId: s.sectionId,
+        history: historyByStudent.get(s.studentId),
+      })),
+      seats: roomSeats,
+      adjacencies: roomAdj,
+      seed: `${randomSeed}:${secId}`,
+      previousArrangement,
+    });
+
+    allocations.push(...secResult.allocations);
+    setDistribution.SET_A += secResult.setDistribution.SET_A;
+    setDistribution.SET_B += secResult.setDistribution.SET_B;
+    setDistribution.SET_C += secResult.setDistribution.SET_C;
+    totalAdjacentConflicts += secResult.validationResult.adjacentConflicts;
+    totalConsecutiveReps += secResult.validationResult.consecutiveRepetitions;
+    totalDuplicateSeats += secResult.validationResult.duplicateSeats;
+    totalDuplicateStudents += secResult.validationResult.duplicateStudents;
+    totalUnallocated += secResult.validationResult.unallocatedStudents;
+  }
+
+  const seedUsed = randomSeed;
+  const validationResult = {
+    valid:
+      totalAdjacentConflicts === 0 &&
+      totalConsecutiveReps === 0 &&
+      totalDuplicateSeats === 0 &&
+      totalDuplicateStudents === 0 &&
+      totalUnallocated === 0,
+    adjacentConflicts: totalAdjacentConflicts,
+    consecutiveRepetitions: totalConsecutiveReps,
+    duplicateSeats: totalDuplicateSeats,
+    duplicateStudents: totalDuplicateStudents,
+    unallocatedStudents: totalUnallocated,
+    historicalCompliancePct:
+      studentSnapshot.length > 0
+        ? Math.round(((studentSnapshot.length - totalConsecutiveReps) / studentSnapshot.length) * 100)
+        : 100,
+  };
 
   if (allocations.length !== studentSnapshot.length || allocations.length === 0) {
     throw new AppError(
@@ -380,6 +486,17 @@ export async function createExamination(input: CreateExaminationInput) {
           `An active examination "${duplicateExam.title}" already exists for this subject, unit, section, and start time.`
         );
       }
+
+      // Enforce permanent Section -> Classroom mapping (A1->3010 ... A6->3060)
+      const permMap = await resolveSectionClassroomMap(tx, input.sectionIds);
+      const resolvedClassroomIds = [
+        ...new Set(
+          input.sectionIds.map(
+            (secId) => permMap.get(secId)?.classroomId ?? input.classroomIds[0]
+          ).filter(Boolean)
+        ),
+      ];
+      input.classroomIds = resolvedClassroomIds;
 
       // Check classroom availability atomically
       const classrooms = await tx.classroom.findMany({
@@ -590,7 +707,7 @@ export async function verifyExaminationAllocation(
     where: { id: examinationId },
     include: {
       subject: { select: { name: true, code: true } },
-      sections: { include: { section: { select: { id: true, name: true, group: true } } } },
+      sections: { include: { section: { select: { id: true, name: true, group: true, defaultClassroomId: true } } } },
       reservations: {
         where: { status: 'ACTIVE' },
         include: { classroom: true },
@@ -1043,6 +1160,19 @@ export async function verifyExaminationAllocation(
     const secExpected = [...eligibleMap.values()].filter((e) => e.sectionId === sec.sectionId).length;
     const secRooms = [...new Set(secAllocs.map((a) => a.classroom.roomNumber))];
     const secConfs = enrichedConflicts.filter((c) => c.sectionId === sec.sectionId);
+    const expectedClassroomId = sec.section.defaultClassroomId;
+    const incorrectClassroomCount = expectedClassroomId
+      ? secAllocs.filter((a) => a.classroomId !== expectedClassroomId).length
+      : 0;
+    const secRoomSeats = expectedClassroomId
+      ? allSeats.filter((s) => s.classroomId === expectedClassroomId)
+      : allSeats.filter((s) => secAllocs.some((a) => a.classroomId === s.classroomId));
+    const totalPhysicalChairs = secRoomSeats.length;
+    const blockedChairs = secRoomSeats.filter((s) => s.isDisabled).length;
+    const totalUsableChairs = totalPhysicalChairs - blockedChairs;
+    const occupiedChairs = secAllocs.length;
+    const emptyUsableChairs = Math.max(0, totalUsableChairs - occupiedChairs);
+
     return {
       sectionId: sec.sectionId,
       sectionName: sec.section.name,
@@ -1052,13 +1182,19 @@ export async function verifyExaminationAllocation(
       expectedStudents: secExpected,
       allocatedStudents: secAllocs.length,
       missingStudents: Math.max(0, secExpected - secAllocs.length),
-      conflictCount: secConfs.length,
+      totalPhysicalChairs,
+      totalUsableChairs,
+      occupiedChairs,
+      emptyUsableChairs,
+      blockedChairs,
+      incorrectClassroomAllocations: incorrectClassroomCount,
+      conflictCount: secConfs.length + incorrectClassroomCount,
       setDistribution: {
         SET_A: secAllocs.filter((a) => a.questionPaperSet === 'SET_A').length,
         SET_B: secAllocs.filter((a) => a.questionPaperSet === 'SET_B').length,
         SET_C: secAllocs.filter((a) => a.questionPaperSet === 'SET_C').length,
       },
-      verified: secConfs.length === 0 && secAllocs.length === secExpected,
+      verified: secConfs.length === 0 && incorrectClassroomCount === 0 && secAllocs.length === secExpected,
     };
   });
 
@@ -1186,7 +1322,9 @@ export async function regenerateSectionSeating(
         throw new AppError(422, 'EMPTY_ROSTER', 'No active students found in the selected section roster.');
       }
 
-      const classroomIds = exam.reservations.map((r) => r.classroomId);
+      const secPermMap = await resolveSectionClassroomMap(tx, [sectionId]);
+      const permRoom = secPermMap.get(sectionId);
+      const classroomIds = permRoom ? [permRoom.classroomId] : exam.reservations.map((r) => r.classroomId);
       const freeSeats = await tx.classroomSeat.findMany({
         where: {
           classroomId: { in: classroomIds },
@@ -1194,6 +1332,13 @@ export async function regenerateSectionSeating(
           id: { notIn: [...occupiedSeatIds] },
         },
       });
+      if (targetStudentIds.length > freeSeats.length) {
+        throw new AppError(
+          409,
+          'INSUFFICIENT_CAPACITY',
+          `Section ${permRoom?.sectionName ?? sectionId} has ${targetStudentIds.length} students, exceeding classroom ${permRoom?.roomNumber ?? ''} usable capacity (${freeSeats.length}).`
+        );
+      }
       const freeSeatIds = new Set(freeSeats.map((s) => s.id));
       const adjacencies = await tx.seatAdjacency.findMany({
         where: {

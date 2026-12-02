@@ -472,7 +472,7 @@ export function computeSeatingAllocation(params: {
 
   if (seats.length < students.length) {
     throw new AppError(
-      400,
+      409,
       'INSUFFICIENT_CAPACITY',
       `Insufficient usable seats (${seats.length}) for ${students.length} students.`
     );
@@ -480,19 +480,16 @@ export function computeSeatingAllocation(params: {
 
   const rng = createSeededRng(seedUsed);
 
-  // If more usable seats than students, pick a randomized subset so back/front seats vary; then sort physically
-  const selectedSeats =
-    seats.length > students.length
-      ? fisherYatesShuffle(seats, rng).slice(0, students.length)
-      : [...seats];
-
-  const orderedSeats = selectedSeats.sort(
-    (a, b) =>
-      a.classroomId.localeCompare(b.classroomId) ||
-      a.row - b.row ||
-      a.bench - b.bench ||
-      a.chair - b.chair
-  );
+  // Fill usable seats contiguously in physical traversal order (leaving trailing seats empty if students < seats)
+  const orderedSeats = [...seats]
+    .sort(
+      (a, b) =>
+        a.classroomId.localeCompare(b.classroomId) ||
+        a.row - b.row ||
+        a.bench - b.bench ||
+        a.chair - b.chair
+    )
+    .slice(0, students.length);
 
   const seatIndexById = new Map(orderedSeats.map((s, idx) => [s.id, idx]));
   const neighborIndices: number[][] = orderedSeats.map(() => []);

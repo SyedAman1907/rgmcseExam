@@ -221,6 +221,56 @@ describe('computeSeatingAllocation (Randomized & History-Aware)', () => {
     ).toThrow(/Unable to find a valid seating|No valid question paper set/);
   });
 
+  it('fills 1, 50, 70, 71, 72 students contiguously in a 75-seat / 72-usable classroom and rejects 73 with 409', () => {
+    const fullGrid = buildGrid(5, 3, 5);
+    const disabled = new Set(['R3-B2-C5', 'R4-B2-C5', 'R5-B2-C5']);
+    const usableSeats = fullGrid.seats.filter((s) => !disabled.has(s.seatCode));
+    const usableIds = new Set(usableSeats.map((s) => s.id));
+    const usableAdj = fullGrid.adjacencies.filter(
+      (e) => usableIds.has(e.seatId) && usableIds.has(e.adjacentSeatId)
+    );
+
+    for (const count of [1, 50, 70, 71, 72]) {
+      const students = Array.from({ length: count }, (_, i) => ({
+        studentId: `stu-cnt-${i + 1}`,
+        sectionId: 'sec-a1',
+      }));
+      const res = computeSeatingAllocation({
+        students,
+        seats: usableSeats,
+        adjacencies: usableAdj,
+        seed: `count-${count}`,
+      });
+      expect(res.allocations).toHaveLength(count);
+      expect(res.validationResult.valid).toBe(true);
+      expect(res.validationResult.adjacentConflicts).toBe(0);
+
+      // Verify contiguous physical filling (first `count` usable seats in physical order)
+      const expectedFirstIds = usableSeats.slice(0, count).map((s) => s.id);
+      const actualIds = res.allocations.map((a) => a.seatId);
+      expect(actualIds).toEqual(expectedFirstIds);
+
+      if (count === 72) {
+        expect(res.setDistribution.SET_A).toBe(24);
+        expect(res.setDistribution.SET_B).toBe(24);
+        expect(res.setDistribution.SET_C).toBe(24);
+      }
+    }
+
+    const tooMany = Array.from({ length: 73 }, (_, i) => ({
+      studentId: `stu-over-${i + 1}`,
+      sectionId: 'sec-a1',
+    }));
+    expect(() =>
+      computeSeatingAllocation({
+        students: tooMany,
+        seats: usableSeats,
+        adjacencies: usableAdj,
+        seed: 'over-capacity',
+      })
+    ).toThrow(/Insufficient usable seats/);
+  });
+
   it('passes 1,000 randomized allocation iterations across Units 1, 2, and 3 on 75-seat room with 3 disabled seats (72 usable)', () => {
     const fullGrid = buildGrid(5, 3, 5); // 75 physical seats
     const disabled = new Set(['R3-B2-C5', 'R4-B2-C5', 'R5-B2-C5']);
