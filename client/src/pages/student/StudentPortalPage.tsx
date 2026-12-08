@@ -98,14 +98,23 @@ export default function StudentPortalPage() {
     } catch (err: unknown) {
       if (seq !== requestSeqRef.current) return;
       if (!silent) {
-        const status = (err as { response?: { status?: number } })?.response?.status;
-        const serverMsg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data
-          ?.error?.message;
-        setError(
-          status === 503 || !status
-            ? "We couldn't retrieve your examination details right now. Please try again."
-            : serverMsg || "We couldn't retrieve your examination details right now. Please try again."
-        );
+        const resp = (err as { response?: { status?: number; headers?: Record<string, string>; data?: { error?: { message?: string } } } })?.response;
+        const status = resp?.status;
+        const retryAfter = resp?.headers?.['retry-after'];
+        const serverMsg = resp?.data?.error?.message;
+        if (status === 429) {
+          setError(
+            retryAfter
+              ? `Too many requests right now. Please wait ${retryAfter} seconds and click Retry.`
+              : 'Too many requests right now. Please wait a few seconds and click Retry.'
+          );
+        } else {
+          setError(
+            status === 503 || !status
+              ? "We couldn't retrieve your examination details right now. Please try again."
+              : serverMsg || "We couldn't retrieve your examination details right now. Please try again."
+          );
+        }
       }
     } finally {
       if (!silent) setLoading(false);
@@ -122,7 +131,15 @@ export default function StudentPortalPage() {
     const isWaiting =
       result?.state === 'AWAITING_PUBLICATION' ||
       result?.state === 'NOT_YET_PUBLISHED' ||
-      result?.state === 'ALLOCATION_PENDING';
+      result?.state === 'ALLOCATION_PENDING' ||
+      result?.state === 'PENDING_ALLOCATION' ||
+      result?.state === 'AWAITING_APPROVAL' ||
+      result?.state === 'PENDING_APPROVAL' ||
+      result?.state === 'UPCOMING';
+    const isCounting =
+      result?.state === 'AWAITING_PUBLICATION' ||
+      result?.state === 'NOT_YET_PUBLISHED' ||
+      result?.state === 'UPCOMING';
     if (!isWaiting) {
       setCountdownText('');
       return;
@@ -142,6 +159,10 @@ export default function StudentPortalPage() {
           autoRefetchedRef.current = true;
           void performLookup(regInput || result.registrationNumber, true);
         }
+        return;
+      }
+      if (!isCounting) {
+        setCountdownText('');
         return;
       }
       const totalSec = Math.ceil(diff / 1000);
@@ -236,7 +257,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'DATABASE_UNAVAILABLE' && (
+        {result?.state === 'SERVICE_UNAVAILABLE' && (
           <div className="p-6 rounded-2xl border border-red-500/30 bg-red-500/5 flex flex-wrap items-center justify-between gap-3 text-sm">
             <span>We couldn't retrieve your examination details right now. Please try again.</span>
             <button
@@ -249,7 +270,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'EXAM_CANCELLED' && (
+        {result?.state === 'CANCELLED' && (
           <div className="p-8 rounded-2xl border border-red-500/30 bg-red-500/5 space-y-2 shadow-xs">
             <h2 className="text-xl font-semibold text-red-600 dark:text-red-400">
               Examination Cancelled
@@ -258,8 +279,11 @@ export default function StudentPortalPage() {
               Your examination ({result.subject?.name} • {result.subject?.code}) for{' '}
               <span className="font-mono font-semibold text-[var(--text-primary)]">
                 {result.registrationNumber}
-              </span>{' '}
-              has been cancelled. Take a little time to relax and prepare for your next examination.
+              </span>
+              .
+            </p>
+            <p className="text-sm text-[var(--text-primary)] font-medium">
+              Your examination has been cancelled. Take this opportunity to relax and prepare for your next challenge!
             </p>
             {result.cancelReason && (
               <p className="text-xs text-[var(--text-secondary)]">Reason: {result.cancelReason}</p>
@@ -282,7 +306,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'ALLOCATION_PENDING' && (
+        {result?.state === 'PENDING_ALLOCATION' && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
             <div className="flex items-center gap-2 font-semibold text-lg">
               <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
@@ -298,30 +322,33 @@ export default function StudentPortalPage() {
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-center space-y-2 shadow-xs">
             <h2 className="text-xl font-semibold text-[var(--text-primary)]">You're all clear!</h2>
             <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
-              There are no examinations currently scheduled for{' '}
-              <span className="font-mono font-semibold text-[var(--text-primary)]">
-                {result.registrationNumber}
-              </span>
-              . Enjoy your day and keep learning!
+              No examinations are scheduled for you today. Enjoy your day and keep learning!
             </p>
           </div>
         )}
 
-        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED' || result?.state === 'PENDING_APPROVAL' || result?.state === 'UPCOMING') && (
+        {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED' || result?.state === 'PENDING_APPROVAL' || result?.state === 'AWAITING_APPROVAL' || result?.state === 'PENDING_ALLOCATION' || result?.state === 'UPCOMING') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
             <div className="flex items-center gap-2 font-semibold text-lg">
               <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
-              Get ready to shine!
+              {result.state === 'UPCOMING'
+                ? 'Seat details will be available soon'
+                : result.state === 'PENDING_ALLOCATION'
+                  ? 'Seating Allocation In Progress'
+                  : result.state === 'AWAITING_APPROVAL'
+                    ? 'Awaiting Administrator Approval'
+                    : 'Awaiting Examination Publication'}
             </div>
             <p className="text-sm text-[var(--text-secondary)]">
               {result.studentName ? `${result.studentName} (${result.registrationNumber}) — ` : ''}
-              Your seating arrangement for {result.subject?.name} ({result.subject?.code}) will be available at{' '}
-              <span className="font-semibold text-[var(--text-primary)] tabular-nums">
-                {result.publicationTime
-                  ? `${new Date(result.publicationTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
-                  : 'the scheduled publication time'}
-              </span>
-              .
+              Your seating arrangement for {result.subject?.name} ({result.subject?.code})
+              {result.state === 'UPCOMING'
+                ? ` will be available at ${result.publicationTime ? new Date(result.publicationTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'the scheduled publication time'} IST.`
+                : result.state === 'AWAITING_APPROVAL'
+                  ? ' is awaiting administrator approval before seats can be published.'
+                  : result.state === 'PENDING_ALLOCATION'
+                    ? ' is being allocated and will appear here once published.'
+                    : ' will be available at the scheduled publication time.'}
             </p>
             {result.startTime && (
               <p className="text-xs text-[var(--text-secondary)]">
@@ -331,7 +358,7 @@ export default function StudentPortalPage() {
                 </span>
               </p>
             )}
-            {countdownText && (
+            {(result.state === 'UPCOMING' || result.state === 'AWAITING_PUBLICATION') && countdownText && (
               <div className="pt-2 flex items-center gap-2 text-xs text-[var(--accent-primary)] font-semibold">
                 <span>Seat details will appear automatically in:</span>
                 <span className="px-2.5 py-1 rounded-lg bg-[var(--selected-bg)] font-mono text-sm tabular-nums">
@@ -344,17 +371,20 @@ export default function StudentPortalPage() {
 
         {result?.state === 'CANCELLED' && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
-            <h2 className="text-lg font-semibold">A little change of plans!</h2>
+            <h2 className="text-lg font-semibold text-red-600 dark:text-red-400">
+              Examination Cancelled
+            </h2>
             <p className="text-sm text-[var(--text-secondary)]">
-              Your examination has been cancelled. Keep smiling and use this extra time to prepare.
-              Check back for further updates.
+              Your examination has been cancelled. Take this opportunity to relax and prepare for your next challenge!
             </p>
           </div>
         )}
 
         {(result?.state === 'EXAM_COMPLETED' || result?.state === 'COMPLETED') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
-            <h2 className="text-lg font-semibold">Great work!</h2>
+            <h2 className="text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+              Great work!
+            </h2>
             <p className="text-sm text-[var(--text-secondary)]">
               Your examination has been completed. Keep learning and keep growing.
             </p>
@@ -364,11 +394,14 @@ export default function StudentPortalPage() {
         {result &&
           ![
             'STUDENT_NOT_FOUND',
-            'ALLOCATION_PENDING',
+            'PENDING_ALLOCATION',
             'NO_EXAM_SCHEDULED',
+            'NO_EXAM',
             'AWAITING_PUBLICATION',
             'NOT_YET_PUBLISHED',
             'PENDING_APPROVAL',
+            'AWAITING_APPROVAL',
+            'UPCOMING',
             'EXAM_CANCELLED',
             'CANCELLED',
             'EXAM_COMPLETED',
@@ -376,7 +409,8 @@ export default function StudentPortalPage() {
             'VISIBILITY_CLOSED',
             'SEAT_AVAILABLE',
             'SEATING_AVAILABLE',
-            'DATABASE_UNAVAILABLE',
+            'AVAILABLE',
+            'SERVICE_UNAVAILABLE',
           ].includes(result.state) && (
             <div className="p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-sm text-[var(--text-secondary)]">
               Status ({result.state}) for {result.registrationNumber}. Please check back shortly.
@@ -389,7 +423,7 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {(result?.state === 'SEAT_AVAILABLE' || result?.state === 'SEATING_AVAILABLE') && (
+        {(result?.state === 'SEAT_AVAILABLE' || result?.state === 'SEATING_AVAILABLE' || result?.state === 'AVAILABLE') && (
           <div className="space-y-4 sm:space-y-6">
             <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4 sm:p-6 space-y-4 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-color)]">

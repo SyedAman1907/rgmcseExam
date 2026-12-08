@@ -163,18 +163,26 @@ export function usePublicRealtimeSync(onExamChanged: () => void) {
     let es: EventSource | null = null;
     let closed = false;
     let reconnectTimer: number | null = null;
+    let retryDelay = 5000;
 
     const connect = () => {
       if (closed) return;
       es = new EventSource(`${PUBLIC_API_URL}/public/events/public-stream`);
       const trigger = () => callbackRef.current();
+      es.onopen = () => {
+        retryDelay = 5000;
+      };
       es.addEventListener('examination.published', trigger);
+      es.addEventListener('examination.started', trigger);
       es.addEventListener('examination.cancelled', trigger);
+      es.addEventListener('seating.generated', trigger);
       es.onerror = () => {
         es?.close();
         es = null;
         if (!closed) {
-          reconnectTimer = window.setTimeout(connect, 5000);
+          const delay = retryDelay;
+          retryDelay = Math.min(60_000, Math.round(retryDelay * 1.5));
+          reconnectTimer = window.setTimeout(connect, delay);
         }
       };
     };

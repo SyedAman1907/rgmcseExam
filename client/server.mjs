@@ -59,6 +59,9 @@ function proxyToBackend(req, res) {
       proxyRes.pipe(res);
     }
   );
+  if (req.url && req.url.includes('/events/')) {
+    proxyReq.setTimeout(0);
+  }
 
   proxyReq.on('error', (err) => {
     console.error('Backend proxy error:', err.message);
