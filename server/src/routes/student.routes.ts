@@ -14,11 +14,13 @@ import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { normalizeRegistrationNumber, resolveStudentGroup } from '../utils/registration.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // List students with subject, section, group, search & pagination
 router.get('/', authorize('ADMIN', 'FACULTY'), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {

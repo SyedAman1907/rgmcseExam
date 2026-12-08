@@ -11,6 +11,7 @@ import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import {
   getLocalStore,
   saveLocalStore,
@@ -20,6 +21,7 @@ import {
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // List classrooms
 router.get('/', async (_req, res: Response, next: NextFunction) => {

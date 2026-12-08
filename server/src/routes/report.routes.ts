@@ -7,10 +7,12 @@ import { sendSuccess } from '../utils/apiResponse.js';
 import { generateAttendancePdf } from '../reports/attendancePdf.js';
 import { generateAttendanceExcel, generateSeatingExcel } from '../reports/excelReport.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import { getLocalStore } from '../config/localStore.js';
 
 const router = Router();
 router.use(authenticate, authorize('ADMIN', 'FACULTY'));
+router.use(adminApiLimiter);
 
 function getAuthorizedLocalExam(examId: string, req: AuthenticatedRequest) {
   const store = getLocalStore();

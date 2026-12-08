@@ -11,11 +11,13 @@ import {
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { AppError } from '../middleware/errorHandler.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // Academic Years
 router.get('/academic-years', async (_req, res: Response, next: NextFunction) => {

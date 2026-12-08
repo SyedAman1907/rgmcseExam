@@ -1,20 +1,16 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
 import { prisma } from '../config/prisma.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { normalizeRegistrationNumber, resolveStudentGroup } from '../utils/registration.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore } from '../config/localStore.js';
+import {
+  studentLookupLimiter,
+  studentLookupIpAbuseLimiter,
+} from '../config/rateLimit.js';
 
 const router = Router();
-
-const studentLookupLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 1500,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
 
 const lookupCache = new Map<string, { data: unknown; message: string; expiresAt: number }>();
 
@@ -37,6 +33,7 @@ function setCachedLookup(regNo: string, data: unknown, message: string, ttlMs: n
   lookupCache.set(regNo, { data, message, expiresAt: Date.now() + ttlMs });
 }
 
+router.use(studentLookupIpAbuseLimiter);
 router.use(studentLookupLimiter);
 
 // Public registration-number-based seat lookup (no login required, rate-limited)
@@ -60,6 +57,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       );
     }
 
+    // --- Dev fixture path (local, non-production). Kept for development only. ---
     if (isDevFixtureMode()) {
       const store = getLocalStore();
       const student = store.students.find(
@@ -69,8 +67,8 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       if (!student) {
         return sendSuccess(
           res,
-          { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo },
-          'No currently available examination for this registration number'
+          { state: 'STUDENT_NOT_FOUND', registrationNumber: regNo },
+          'No active student record found for this registration number'
         );
       }
 
@@ -89,33 +87,43 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       if (!exam) {
         return sendSuccess(
           res,
-          { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo },
+          { state: 'NO_EXAM', registrationNumber: regNo },
           'No currently available examination for this registration number'
         );
       }
 
-      if (exam.status === 'SCHEDULED' || now < new Date(exam.publicationTime)) {
+      const pubMs = new Date(exam.publicationTime).getTime();
+      const startMs = new Date(exam.startTime).getTime();
+      const visibilityEndMs = Math.min(startMs + 10 * 60 * 1000, new Date(exam.endTime).getTime());
+      const nowMs = now.getTime();
+
+      if (!exam.publicationConfirmed || nowMs < pubMs) {
         return sendSuccess(
           res,
           {
-            state: 'NOT_YET_PUBLISHED',
+            state: nowMs < pubMs ? 'UPCOMING' : 'AWAITING_PUBLICATION',
             registrationNumber: regNo,
+            studentName: student.fullName,
             subject: { name: exam.subjectName, code: exam.subjectCode },
             publicationTime: exam.publicationTime,
+            startTime: exam.startTime,
+            serverTime: now.toISOString(),
           },
           'Seating not published yet'
         );
       }
 
-      if (now > new Date(exam.visibilityEndTime)) {
+      if (nowMs >= visibilityEndMs) {
         return sendSuccess(
           res,
           {
-            state: 'VISIBILITY_CLOSED',
+            state: 'COMPLETED',
             registrationNumber: regNo,
+            studentName: student.fullName,
             subject: { name: exam.subjectName, code: exam.subjectCode },
+            serverTime: now.toISOString(),
           },
-          'Seating visibility window closed'
+          'Examination visibility window closed'
         );
       }
 
@@ -127,7 +135,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       return sendSuccess(
         res,
         {
-          state: 'SEATING_AVAILABLE',
+          state: 'AVAILABLE',
           registrationNumber: regNo,
           studentName: assigned.studentName || student.fullName,
           examination: {
@@ -157,6 +165,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
             seatCode: assigned.seatCode,
             questionPaperSet: assigned.questionPaperSet,
           },
+          serverTime: now.toISOString(),
         },
         'Seat allocation retrieved'
       );
@@ -167,16 +176,25 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       return sendSuccess(res, cached.data, cached.message);
     }
 
-    const student = await prisma.student.findUnique({
-      where: { registrationNumber: regNo },
-      select: { id: true, registrationNumber: true, fullName: true, isActive: true },
-    });
+    let student;
+    try {
+      student = await prisma.student.findUnique({
+        where: { registrationNumber: regNo },
+        select: { id: true, registrationNumber: true, fullName: true, isActive: true },
+      });
+    } catch (dbErr) {
+      return sendSuccess(
+        res,
+        { state: 'SERVICE_UNAVAILABLE', registrationNumber: regNo },
+        'Unable to reach the student records service right now. Please try again.'
+      );
+    }
 
     if (!student || !student.isActive) {
       return sendSuccess(
         res,
         { state: 'STUDENT_NOT_FOUND', registrationNumber: regNo },
-        'No active student record found for this registration number'
+        'No active permanent student record was found for this registration number.'
       );
     }
 
@@ -186,71 +204,110 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     const groupLabel = groupInfo ? `Group ${groupInfo}` : 'Group A';
 
     // 1. Check current verified/latest seating allocation for any active or upcoming examination
-    const allocation = await prisma.seatingAllocation.findFirst({
-      where: {
-        studentId: student.id,
-        allocationVersion: { isCurrent: true },
-        examination: {
-          status: { notIn: ['CANCELLED', 'REJECTED'] },
-          endTime: { gt: now },
-        },
-      },
-      include: {
-        examination: {
-          include: {
-            subject: { select: { name: true, code: true } },
-            sections: { select: { sectionId: true, facultyNameSnapshot: true } },
+    let allocation;
+    try {
+      allocation = await prisma.seatingAllocation.findFirst({
+        where: {
+          studentId: student.id,
+          allocationVersion: { isCurrent: true },
+          examination: {
+            status: { notIn: ['CANCELLED', 'REJECTED'] },
+            endTime: { gt: now },
           },
         },
-        classroom: {
-          select: {
-            roomNumber: true,
-            block: true,
-            floor: true,
-            rows: true,
-            benchesPerRow: true,
-            chairsPerBench: true,
-            seats: {
-              where: { isDisabled: true },
-              select: { seatCode: true },
+        include: {
+          examination: {
+            include: {
+              subject: { select: { name: true, code: true } },
+              sections: { select: { sectionId: true, facultyNameSnapshot: true } },
             },
           },
+          classroom: {
+            select: {
+              roomNumber: true,
+              block: true,
+              floor: true,
+              rows: true,
+              benchesPerRow: true,
+              chairsPerBench: true,
+              seats: {
+                where: { isDisabled: true },
+                select: { seatCode: true },
+              },
+            },
+          },
+          section: { select: { name: true } },
         },
-        section: { select: { name: true } },
-      },
-      orderBy: { examination: { startTime: 'asc' } },
-    });
+        orderBy: { examination: { startTime: 'asc' } },
+      });
+    } catch (dbErr) {
+      return sendSuccess(
+        res,
+        { state: 'SERVICE_UNAVAILABLE', registrationNumber: regNo },
+        'Unable to reach the seating allocation service right now. Please try again.'
+      );
+    }
 
     if (!allocation) {
       // 2. Check subject-specific permanent roster memberships for examinations without an allocation yet
-      const memberships = await prisma.rosterMembership.findMany({
-        where: { studentId: student.id, mapping: { isActive: true } },
-        include: { mapping: { select: { cohortId: true, subjectId: true, sectionId: true } } },
-      });
+      let memberships;
+      try {
+        memberships = await prisma.rosterMembership.findMany({
+          where: { studentId: student.id, mapping: { isActive: true } },
+          include: { mapping: { select: { cohortId: true, subjectId: true, sectionId: true } } },
+        });
+      } catch (dbErr) {
+        return sendSuccess(
+          res,
+          { state: 'SERVICE_UNAVAILABLE', registrationNumber: regNo },
+          'Unable to reach the roster service right now. Please try again.'
+        );
+      }
 
       if (memberships.length > 0) {
-        const upcomingRosterExam = await prisma.examination.findFirst({
-          where: {
-            OR: memberships.map((m) => ({
-              cohortId: m.mapping.cohortId,
-              subjectId: m.mapping.subjectId,
-              sections: { some: { sectionId: m.mapping.sectionId } },
-            })),
-            status: { notIn: ['CANCELLED', 'REJECTED', 'COMPLETED'] },
-            endTime: { gt: now },
-          },
-          include: { subject: { select: { name: true, code: true } } },
-          orderBy: { startTime: 'asc' },
-        });
+        let upcomingRosterExam;
+        try {
+          upcomingRosterExam = await prisma.examination.findFirst({
+            where: {
+              OR: memberships.map((m) => ({
+                cohortId: m.mapping.cohortId,
+                subjectId: m.mapping.subjectId,
+                sections: { some: { sectionId: m.mapping.sectionId } },
+              })),
+              status: { notIn: ['CANCELLED', 'REJECTED', 'COMPLETED'] },
+              endTime: { gt: now },
+            },
+            include: { subject: { select: { name: true, code: true } } },
+            orderBy: { startTime: 'asc' },
+          });
+        } catch (dbErr) {
+          return sendSuccess(
+            res,
+            { state: 'SERVICE_UNAVAILABLE', registrationNumber: regNo },
+            'Unable to reach the examination service right now. Please try again.'
+          );
+        }
 
         if (upcomingRosterExam) {
+          let state: 'AWAITING_APPROVAL' | 'AWAITING_PUBLICATION' | 'PENDING_ALLOCATION' | 'UPCOMING';
+          const status = upcomingRosterExam.status;
+          const pubConfirmed = upcomingRosterExam.publicationConfirmed;
+          const pubMs = new Date(upcomingRosterExam.publicationTime).getTime();
+
+          if (status === 'DRAFT' || status === 'PENDING_APPROVAL' || status === 'ALLOCATED') {
+            state = 'AWAITING_APPROVAL';
+          } else if (!pubConfirmed) {
+            state = 'AWAITING_PUBLICATION';
+          } else if (nowMs < pubMs) {
+            state = 'UPCOMING';
+          } else {
+            state = 'PENDING_ALLOCATION';
+          }
+
           return sendSuccess(
             res,
             {
-              state:
-                upcomingRosterExam.status === 'DRAFT' || upcomingRosterExam.status === 'SCHEDULED'
-                  ? 'ALLOCATION_PENDING'
-                  : 'AWAITING_PUBLICATION',
+              state,
               registrationNumber: regNo,
               studentName: student.fullName,
               subject: upcomingRosterExam.subject,
@@ -265,28 +322,37 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       }
 
       // 3. Check for recently cancelled examination
-      const cancelledAlloc = await prisma.seatingAllocation.findFirst({
-        where: {
-          studentId: student.id,
-          allocationVersion: { isCurrent: true },
-          examination: {
-            status: 'CANCELLED',
-            endTime: { gt: now },
+      let cancelledAlloc;
+      try {
+        cancelledAlloc = await prisma.seatingAllocation.findFirst({
+          where: {
+            studentId: student.id,
+            allocationVersion: { isCurrent: true },
+            examination: {
+              status: 'CANCELLED',
+              endTime: { gt: now },
+            },
           },
-        },
-        include: {
-          examination: {
-            include: { subject: { select: { name: true, code: true } } },
+          include: {
+            examination: {
+              include: { subject: { select: { name: true, code: true } } },
+            },
           },
-        },
-        orderBy: { examination: { startTime: 'desc' } },
-      });
+          orderBy: { examination: { startTime: 'desc' } },
+        });
+      } catch (dbErr) {
+        return sendSuccess(
+          res,
+          { state: 'SERVICE_UNAVAILABLE', registrationNumber: regNo },
+          'Unable to reach the seating allocation service right now. Please try again.'
+        );
+      }
 
       if (cancelledAlloc) {
         return sendSuccess(
           res,
           {
-            state: 'EXAM_CANCELLED',
+            state: 'CANCELLED',
             registrationNumber: regNo,
             studentName: student.fullName,
             subject: cancelledAlloc.examination.subject,
@@ -298,26 +364,35 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
 
       // 4. Check for recently completed examination (within last 24h)
       const yesterday = new Date(nowMs - 24 * 60 * 60 * 1000);
-      const completedAlloc = await prisma.seatingAllocation.findFirst({
-        where: {
-          studentId: student.id,
-          allocationVersion: { isCurrent: true },
-          examination: {
-            status: { in: ['COMPLETED', 'PUBLISHED', 'ONGOING'] },
-            endTime: { lte: now, gte: yesterday },
+      let completedAlloc;
+      try {
+        completedAlloc = await prisma.seatingAllocation.findFirst({
+          where: {
+            studentId: student.id,
+            allocationVersion: { isCurrent: true },
+            examination: {
+              status: { in: ['COMPLETED', 'PUBLISHED', 'ONGOING'] },
+              endTime: { lte: now, gte: yesterday },
+            },
           },
-        },
-        include: {
-          examination: { include: { subject: { select: { name: true, code: true } } } },
-        },
-        orderBy: { examination: { endTime: 'desc' } },
-      });
+          include: {
+            examination: { include: { subject: { select: { name: true, code: true } } } },
+          },
+          orderBy: { examination: { endTime: 'desc' } },
+        });
+      } catch (dbErr) {
+        return sendSuccess(
+          res,
+          { state: 'SERVICE_UNAVAILABLE', registrationNumber: regNo },
+          'Unable to reach the seating allocation service right now. Please try again.'
+        );
+      }
 
       if (completedAlloc) {
         return sendSuccess(
           res,
           {
-            state: 'EXAM_COMPLETED',
+            state: 'COMPLETED',
             registrationNumber: regNo,
             studentName: student.fullName,
             subject: completedAlloc.examination.subject,
@@ -329,7 +404,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
 
       return sendSuccess(
         res,
-        { state: 'NO_EXAM_SCHEDULED', registrationNumber: regNo, studentName: student.fullName },
+        { state: 'NO_EXAM', registrationNumber: regNo, studentName: student.fullName },
         'No currently available examination'
       );
     }
@@ -339,40 +414,6 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     const startMs = exam.startTime.getTime();
     const endMs = exam.endTime.getTime();
     const visibilityEndMs = Math.min(startMs + 10 * 60 * 1000, endMs);
-
-    if (!exam.publicationConfirmed || nowMs < pubMs) {
-      return sendSuccess(
-        res,
-        {
-          state: 'AWAITING_PUBLICATION',
-          registrationNumber: regNo,
-          studentName: student.fullName,
-          subject: exam.subject,
-          examType: exam.examType,
-          publicationConfirmed: exam.publicationConfirmed,
-          publicationTime: exam.publicationTime,
-          startTime: exam.startTime,
-          serverTime: now.toISOString(),
-        },
-        exam.publicationConfirmed
-          ? 'Seating scheduled for publication'
-          : 'Awaiting administrator publication authorization'
-      );
-    }
-
-    if (nowMs >= visibilityEndMs) {
-      return sendSuccess(
-        res,
-        {
-          state: 'VISIBILITY_CLOSED',
-          registrationNumber: regNo,
-          studentName: student.fullName,
-          subject: exam.subject,
-          serverTime: now.toISOString(),
-        },
-        'Seating visibility window closed'
-      );
-    }
 
     // Reconcile status immediately if scheduler hasn't ticked yet (without blocking response)
     const desiredStatus = nowMs >= startMs ? 'ONGOING' : 'PUBLISHED';
@@ -391,10 +432,60 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         });
     }
 
+    if (!exam.publicationConfirmed) {
+      return sendSuccess(
+        res,
+        {
+          state: 'AWAITING_APPROVAL',
+          registrationNumber: regNo,
+          studentName: student.fullName,
+          subject: exam.subject,
+          examType: exam.examType,
+          publicationConfirmed: exam.publicationConfirmed,
+          publicationTime: exam.publicationTime,
+          startTime: exam.startTime,
+          serverTime: now.toISOString(),
+        },
+        'Awaiting administrator examination approval'
+      );
+    }
+
+    if (nowMs < pubMs) {
+      return sendSuccess(
+        res,
+        {
+          state: 'UPCOMING',
+          registrationNumber: regNo,
+          studentName: student.fullName,
+          subject: exam.subject,
+          examType: exam.examType,
+          publicationConfirmed: exam.publicationConfirmed,
+          publicationTime: exam.publicationTime,
+          startTime: exam.startTime,
+          serverTime: now.toISOString(),
+        },
+        'Seating scheduled for publication'
+      );
+    }
+
+    if (nowMs >= visibilityEndMs) {
+      return sendSuccess(
+        res,
+        {
+          state: 'COMPLETED',
+          registrationNumber: regNo,
+          studentName: student.fullName,
+          subject: exam.subject,
+          serverTime: now.toISOString(),
+        },
+        'Examination visibility window closed'
+      );
+    }
+
     const examSection = exam.sections.find((s) => s.sectionId === allocation.sectionId);
 
     const responsePayload = {
-      state: 'SEAT_AVAILABLE',
+      state: 'AVAILABLE',
       registrationNumber: regNo,
       studentName: student.fullName,
       serverTime: now.toISOString(),

@@ -8,9 +8,11 @@ import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/local
 import { AppError } from '../middleware/errorHandler.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { env } from '../config/env.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // Admin dashboard live metrics
 router.get('/dashboard', authorize('ADMIN'), async (_req, res: Response, next: NextFunction) => {
@@ -92,7 +94,7 @@ router.get('/dashboard', authorize('ADMIN'), async (_req, res: Response, next: N
       prisma.examination.count({
         where: { startTime: { gt: now }, status: { notIn: ['CANCELLED', 'COMPLETED'] } },
       }),
-      prisma.examination.count({ where: { status: { in: ['PENDING_REVIEW', 'ALLOCATED'] } } }),
+      prisma.examination.count({ where: { status: { in: ['PENDING_APPROVAL', 'ALLOCATED'] } } }),
       prisma.examination.count({ where: { status: 'PUBLISHED' } }),
       prisma.examination.count({ where: { status: 'ONGOING' } }),
       prisma.examination.count({ where: { status: 'COMPLETED' } }),

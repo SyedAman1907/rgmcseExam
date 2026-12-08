@@ -25,6 +25,8 @@ import realtimeRoutes from './routes/realtime.routes.js';
 export function createApp() {
   const app = express();
 
+  // Trust Railway's single reverse-proxy hop so req.ip resolves the real client
+  // address from X-Forwarded-For (used by rate limiters keyed by client IP).
   app.set('trust proxy', 1);
 
   // Request ID middleware

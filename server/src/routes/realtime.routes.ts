@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { verifyAccessToken } from '../utils/jwt.js';
 import { subscribePublic, subscribeStaff } from '../services/realtime.service.js';
+import { sseLimiter, publicSseLimiter } from '../config/rateLimit.js';
 
 const router = Router();
 
@@ -14,7 +15,7 @@ function initSseHeaders(res: Response) {
 }
 
 // Authenticated SSE stream for Admin and Faculty portals
-router.get('/stream', (req: Request, res: Response) => {
+router.get('/stream', sseLimiter, (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
   const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : queryToken;
@@ -40,7 +41,7 @@ router.get('/stream', (req: Request, res: Response) => {
 });
 
 // Public SSE stream for Student Seat Finder (only publication/cancellation notifications, zero PII)
-router.get('/public-stream', (req: Request, res: Response) => {
+router.get('/public-stream', publicSseLimiter, (req: Request, res: Response) => {
   initSseHeaders(res);
   const unsubscribe = subscribePublic(res);
   req.on('close', () => {
