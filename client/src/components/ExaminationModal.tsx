@@ -91,6 +91,28 @@ function format12Hour(dateStr: string, timeStr: string): string {
   });
 }
 
+function subtractMinutesIst(dateStr: string, timeStr: string, minutes: number): { date: string; time: string } | null {
+  const d = new Date(`${dateStr}T${timeStr}:00+05:30`);
+  if (Number.isNaN(d.getTime())) return null;
+  const shifted = new Date(d.getTime() - minutes * 60 * 1000);
+  // Format in Asia/Kolkata (YYYY-MM-DD and HH:mm 24-hour)
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(shifted);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+  const hour = get('hour') === '24' ? '00' : get('hour');
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    time: `${hour}:${get('minute')}`,
+  };
+}
+
 export function ExaminationModal({
   open,
   onClose,
@@ -113,6 +135,7 @@ export function ExaminationModal({
   const [endTime, setEndTime] = useState('10:30');
   const [pubDate, setPubDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [pubTime, setPubTime] = useState('09:10');
+  const [pubManuallyEdited, setPubManuallyEdited] = useState(false);
   const [selectedClassroomIds, setSelectedClassroomIds] = useState<string[]>([]);
   const [instructions, setInstructions] = useState('');
   const [showStudentsPreview, setShowStudentsPreview] = useState(false);
@@ -324,11 +347,31 @@ export function ExaminationModal({
     });
   }, [examDate, startTime]);
 
+  // Keep default publication time = 20 minutes before startTime (Asia/Kolkata, handles midnight/date transitions)
+  useEffect(() => {
+    if (pubManuallyEdited) return;
+    const computed = subtractMinutesIst(examDate, startTime, 20);
+    if (computed) {
+      setPubDate(computed.date);
+      setPubTime(computed.time);
+    }
+  }, [examDate, startTime, pubManuallyEdited]);
+
+  // Keep session AM/PM aligned with startTime
+  useEffect(() => {
+    const hour = Number(startTime.split(':')[0]);
+    if (!Number.isNaN(hour)) {
+      setSession(hour >= 12 ? 'PM' : 'AM');
+    }
+  }, [startTime]);
+
   function handleSessionChange(nextSession: 'AM' | 'PM') {
     setSession(nextSession);
+    setPubManuallyEdited(false);
     const defs = computeDefaultTimes(nextSession);
     setStartTime(defs.start);
     setEndTime(defs.end);
+    setPubDate(examDate);
     setPubTime(defs.pub);
   }
 
@@ -801,7 +844,10 @@ export function ExaminationModal({
           <input
             type="date"
             value={pubDate}
-            onChange={(e) => setPubDate(e.target.value)}
+            onChange={(e) => {
+              setPubManuallyEdited(true);
+              setPubDate(e.target.value);
+            }}
             className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
           />
         </div>
@@ -812,7 +858,10 @@ export function ExaminationModal({
           <input
             type="time"
             value={pubTime}
-            onChange={(e) => setPubTime(e.target.value)}
+            onChange={(e) => {
+              setPubManuallyEdited(true);
+              setPubTime(e.target.value);
+            }}
             className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
           />
         </div>
