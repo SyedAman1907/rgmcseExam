@@ -2,15 +2,23 @@ import { api } from '../services/api';
 
 export function getApiErrorMessage(err: unknown, fallback = 'Operation failed. Please try again.'): string {
   const e = err as {
-    response?: { data?: { error?: { message?: string }; message?: string } };
+    code?: string;
+    response?: { status?: number; data?: { error?: { message?: string; requestId?: string }; message?: string } };
     message?: string;
   };
-  return (
-    e?.response?.data?.error?.message ||
-    e?.response?.data?.message ||
-    e?.message ||
-    fallback
-  );
+  if (!e?.response) {
+    if (e?.code === 'ECONNABORTED') {
+      return 'Request timed out while waiting for the server. Please check the Examination list before retrying.';
+    }
+    return 'Unable to reach backend service. Please check your connection and try again.';
+  }
+  const serverMsg = e.response.data?.error?.message || e.response.data?.message;
+  const reqId = e.response.data?.error?.requestId;
+  if (e.response.status && e.response.status >= 500) {
+    const base = serverMsg || 'An unexpected internal error occurred on the server.';
+    return reqId ? `${base} (Ref: ${reqId})` : base;
+  }
+  return serverMsg || e?.message || fallback;
 }
 
 export async function downloadAuthenticatedFile(path: string, fallbackFilename: string): Promise<void> {

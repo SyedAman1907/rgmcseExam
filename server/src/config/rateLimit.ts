@@ -68,7 +68,7 @@ export const studentLookupLimiter = rateLimit({
  */
 export const studentLookupIpAbuseLimiter = rateLimit({
   windowMs: WINDOW_1MIN,
-  max: 150, // requests per minute from a single IP (any endpoint path under /public/student)
+  max: 800, // supports 500+ students on a shared campus Wi-Fi IP while blocking floods
   keyGenerator: (req) => `lookup:ip-abuse:${req.ip ?? 'unknown'}`,
   standardHeaders: true,
   legacyHeaders: false,

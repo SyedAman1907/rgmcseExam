@@ -22,9 +22,11 @@ import {
   LocalExamination,
 } from '../config/localStore.js';
 import { computeSeatingAllocation, SeatNode } from '../services/seatingEngine.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 function generateLocalSeatingForExam(
   exam: LocalExamination,
@@ -260,10 +262,9 @@ router.get('/', async (req: AuthenticatedRequest, res: Response, next: NextFunct
       return sendSuccess(res, list, 'Examinations retrieved');
     }
 
-    const normalizedStatus = status === 'PENDING_APPROVAL' ? 'PENDING_REVIEW' : status;
     const exams = await prisma.examination.findMany({
       where: {
-        ...(normalizedStatus ? { status: normalizedStatus as never } : {}),
+        ...(status ? { status: status as never } : {}),
         ...(req.user!.role === 'FACULTY'
           ? {
               OR: [
@@ -515,7 +516,7 @@ router.post(
       const createExamSchema = z.object({
         cohortId: z.string().uuid('Valid academic cohort is required'),
         subjectId: z.string().uuid('Valid subject is required'),
-        examType: z.enum(['UNIT_1', 'UNIT_2', 'UNIT_3', 'UNIT_4', 'UNIT_5', 'MID_1', 'MID_2', 'MID_3', 'MID_4', 'MID_5']),
+        examType: z.enum(['UNIT_1', 'UNIT_2', 'UNIT_3', 'UNIT_4', 'UNIT_5']),
         customExamType: z.string().optional(),
         examDate: z.string().min(4, 'Examination date is required'),
         session: z.enum(['AM', 'PM']),
@@ -527,6 +528,7 @@ router.post(
         instructions: z.string().optional(),
         generateSeating: z.boolean().optional(),
         isTestRecord: z.boolean().optional(),
+        idempotencyKey: z.string().optional(),
       });
       const parsedBody = createExamSchema.parse(req.body);
 

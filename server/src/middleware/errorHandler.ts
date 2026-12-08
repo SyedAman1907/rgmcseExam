@@ -61,6 +61,15 @@ export function errorHandler(
         requestId
       );
     }
+    if (err.code === 'P2034') {
+      return sendError(
+        res,
+        409,
+        'CONCURRENT_CONFLICT',
+        'A concurrent database schedule update occurred. Please retry safely.',
+        requestId
+      );
+    }
     if (err.code === 'P2002') {
       return sendError(
         res,

@@ -58,22 +58,37 @@ interface ClassroomItem {
 }
 
 const EXAM_TYPES = [
-  { value: 'UNIT_1', label: 'Unit 1' },
-  { value: 'UNIT_2', label: 'Unit 2' },
-  { value: 'UNIT_3', label: 'Unit 3' },
-  { value: 'UNIT_4', label: 'Unit 4' },
-  { value: 'UNIT_5', label: 'Unit 5' },
-  { value: 'MID_1', label: 'Mid 1' },
-  { value: 'MID_2', label: 'Mid 2' },
-  { value: 'MID_3', label: 'Mid 3' },
-  { value: 'MID_4', label: 'Mid 4' },
-  { value: 'MID_5', label: 'Mid 5' },
+  { value: 'UNIT_1', label: 'UNIT 1' },
+  { value: 'UNIT_2', label: 'UNIT 2' },
+  { value: 'UNIT_3', label: 'UNIT 3' },
+  { value: 'UNIT_4', label: 'UNIT 4' },
+  { value: 'UNIT_5', label: 'UNIT 5' },
 ];
+
+const SECTION_DEFAULT_ROOM: Record<string, string> = {
+  A1: '3010',
+  A2: '3020',
+  A3: '3030',
+  A4: '3040',
+  A5: '3050',
+  A6: '3060',
+};
 
 function computeDefaultTimes(session: 'AM' | 'PM') {
   return session === 'AM'
     ? { start: '09:30', end: '10:30', pub: '09:10' }
     : { start: '14:00', end: '15:00', pub: '13:40' };
+}
+
+function format12Hour(dateStr: string, timeStr: string): string {
+  const d = new Date(`${dateStr}T${timeStr}:00+05:30`);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
 }
 
 export function ExaminationModal({
@@ -90,7 +105,6 @@ export function ExaminationModal({
   const [groupFilter, setGroupFilter] = useState<'ALL' | 'GROUP_A' | 'GROUP_B'>('ALL');
   const [selectedSectionIds, setSelectedSectionIds] = useState<string[]>([]);
   const [examType, setExamType] = useState('UNIT_1');
-  const [customExamType, setCustomExamType] = useState('');
   const [title, setTitle] = useState('');
   const [titleManuallyEdited, setTitleManuallyEdited] = useState(false);
   const [examDate, setExamDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -103,6 +117,7 @@ export function ExaminationModal({
   const [instructions, setInstructions] = useState('');
   const [showStudentsPreview, setShowStudentsPreview] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [progressStage, setProgressStage] = useState('');
   const [error, setError] = useState('');
 
   const { data: academicYears = [] } = useQuery<AcademicYearItem[]>({
@@ -118,15 +133,17 @@ export function ExaminationModal({
   });
 
   const { data: subjects = [] } = useQuery<SubjectItem[]>({
-    queryKey: ['subjects'],
-    enabled: open,
-    queryFn: async () => (await api.get('/subjects')).data.data ?? [],
+    queryKey: ['subjects', cohortId],
+    enabled: open && Boolean(cohortId),
+    queryFn: async ({ signal }) =>
+      (await api.get('/subjects', { params: { cohortId }, signal })).data.data ?? [],
   });
 
   const { data: mappings = [] } = useQuery<MappingItem[]>({
-    queryKey: ['mappings'],
-    enabled: open,
-    queryFn: async () => (await api.get('/mappings')).data.data ?? [],
+    queryKey: ['mappings', cohortId],
+    enabled: open && Boolean(cohortId),
+    queryFn: async ({ signal }) =>
+      (await api.get('/mappings', { params: { cohortId }, signal })).data.data ?? [],
   });
 
   const { data: classrooms = [] } = useQuery<ClassroomItem[]>({
@@ -134,6 +151,33 @@ export function ExaminationModal({
     enabled: open,
     queryFn: async () => (await api.get('/classrooms')).data.data ?? [],
   });
+
+  const { data: existingExams = [] } = useQuery<
+    Array<{ id: string; title: string; status: string; startTime: string; endTime: string; roomNumbers?: string[] }>
+  >({
+    queryKey: ['examinations'],
+    enabled: open,
+    queryFn: async () => (await api.get('/examinations')).data.data ?? [],
+  });
+
+  function handleAcademicYearChange(nextYearId: string) {
+    setAcademicYearId(nextYearId);
+    setCohortId('');
+    setSubjectId('');
+    setSelectedSectionIds([]);
+    setSelectedClassroomIds([]);
+    setShowStudentsPreview(false);
+    setError('');
+  }
+
+  function handleCohortChange(nextCohortId: string) {
+    setCohortId(nextCohortId);
+    setSubjectId('');
+    setSelectedSectionIds([]);
+    setSelectedClassroomIds([]);
+    setShowStudentsPreview(false);
+    setError('');
+  }
 
   // Initialize defaults once fetched
   useEffect(() => {
@@ -152,34 +196,45 @@ export function ExaminationModal({
   useEffect(() => {
     if (!open) return;
     if (!cohortId && filteredCohorts.length > 0) {
-      setCohortId(filteredCohorts[0].id);
+      const iiiYear = filteredCohorts.find((c) => c.studentYear === 'III_YEAR');
+      setCohortId((iiiYear || filteredCohorts[0]).id);
     }
   }, [open, filteredCohorts, cohortId]);
 
   const availableSubjects = useMemo(() => {
+    if (!cohortId) return [];
+    const cohortSubjects = subjects.filter((s) => s.cohortId === cohortId);
     if (user?.role === 'FACULTY') {
-      const allowedSubIds = new Set(mappings.map((m) => m.subjectId));
-      return subjects.filter((s) => allowedSubIds.has(s.id));
+      const allowedSubIds = new Set(mappings.filter((m) => m.cohortId === cohortId).map((m) => m.subjectId));
+      return cohortSubjects.filter((s) => allowedSubIds.has(s.id));
     }
-    return subjects.filter((s) => !cohortId || s.cohortId === cohortId);
+    return cohortSubjects;
   }, [subjects, mappings, user?.role, cohortId]);
 
   useEffect(() => {
     if (!open) return;
-    if (preselectedSubjectId) {
+    if (preselectedSubjectId && availableSubjects.some((s) => s.id === preselectedSubjectId)) {
       setSubjectId(preselectedSubjectId);
-    } else if (!subjectId && availableSubjects.length > 0) {
+    } else if (
+      (!subjectId || !availableSubjects.some((s) => s.id === subjectId)) &&
+      availableSubjects.length > 0
+    ) {
       setSubjectId(availableSubjects[0].id);
+    } else if (availableSubjects.length === 0) {
+      setSubjectId('');
     }
   }, [open, preselectedSubjectId, availableSubjects, subjectId]);
 
   const subjectMappings = useMemo(() => {
-    return mappings.filter(
-      (m) =>
-        m.subjectId === subjectId &&
-        (groupFilter === 'ALL' || m.section?.group === groupFilter)
-    );
-  }, [mappings, subjectId, groupFilter]);
+    return mappings
+      .filter(
+        (m) =>
+          m.cohortId === cohortId &&
+          m.subjectId === subjectId &&
+          (groupFilter === 'ALL' || m.section?.group === groupFilter)
+      )
+      .sort((a, b) => a.section.name.localeCompare(b.section.name));
+  }, [mappings, cohortId, subjectId, groupFilter]);
 
   useEffect(() => {
     if (!open) return;
@@ -195,12 +250,19 @@ export function ExaminationModal({
     }
   }, [open, preselectedSectionId, subjectMappings]);
 
+  // Enforce permanent Section -> Classroom mapping (A1->3010 ... A6->3060)
   useEffect(() => {
-    if (!open) return;
-    if (selectedClassroomIds.length === 0 && classrooms.length > 0) {
-      setSelectedClassroomIds([classrooms[0].id]);
-    }
-  }, [open, classrooms, selectedClassroomIds.length]);
+    if (!open || classrooms.length === 0) return;
+    const roomByNumber = new Map(classrooms.map((c) => [c.roomNumber, c]));
+    const mappedRoomIds = selectedSectionIds
+      .map((secId) => {
+        const secName = subjectMappings.find((m) => m.sectionId === secId)?.section?.name;
+        const roomNo = secName ? SECTION_DEFAULT_ROOM[secName] : undefined;
+        return roomNo ? roomByNumber.get(roomNo)?.id : undefined;
+      })
+      .filter((id): id is string => Boolean(id));
+    setSelectedClassroomIds([...new Set(mappedRoomIds)]);
+  }, [open, selectedSectionIds, subjectMappings, classrooms]);
 
   const selectedCohort = cohorts.find((c) => c.id === cohortId);
   const selectedSubject = subjects.find((s) => s.id === subjectId);
@@ -209,12 +271,9 @@ export function ExaminationModal({
     if (titleManuallyEdited || !selectedSubject) return;
     const yearLabel = (selectedCohort?.studentYear || 'III_YEAR').replace('_YEAR', ' Year');
     const semLabel = (selectedCohort?.semester || 'II_SEMESTER').replace('_SEMESTER', ' Semester');
-    const typeLabel =
-      examType === 'OTHER'
-        ? customExamType.trim() || 'Special'
-        : EXAM_TYPES.find((t) => t.value === examType)?.label || examType;
+    const typeLabel = EXAM_TYPES.find((t) => t.value === examType)?.label || examType.replace('_', ' ');
     setTitle(`${yearLabel} ${semLabel} — ${selectedSubject.name} — ${typeLabel} Examination`);
-  }, [selectedCohort, selectedSubject, examType, customExamType, titleManuallyEdited]);
+  }, [selectedCohort, selectedSubject, examType, titleManuallyEdited]);
 
   const selectedMappings = subjectMappings.filter((m) => selectedSectionIds.includes(m.sectionId));
   const selectedMappingIds = selectedMappings.map((m) => m.id);
@@ -273,22 +332,49 @@ export function ExaminationModal({
     setPubTime(defs.pub);
   }
 
+  const roomByNumber = useMemo(
+    () => new Map(classrooms.map((c) => [c.roomNumber, c])),
+    [classrooms]
+  );
+
+  const classroomConflictByNumber = useMemo(() => {
+    const map = new Map<string, string>();
+    const start = new Date(`${examDate}T${startTime}:00+05:30`);
+    const end = new Date(`${examDate}T${endTime}:00+05:30`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) return map;
+
+    for (const ex of existingExams) {
+      if (['CANCELLED', 'REJECTED'].includes(ex.status)) continue;
+      const exStart = new Date(ex.startTime);
+      const exEnd = new Date(ex.endTime);
+      if (exStart < end && exEnd > start) {
+        for (const r of ex.roomNumbers ?? []) {
+          map.set(r, ex.title);
+        }
+      }
+    }
+    return map;
+  }, [existingExams, examDate, startTime, endTime]);
+
+  function selectAllVisibleSections() {
+    setSelectedSectionIds(subjectMappings.map((m) => m.sectionId));
+  }
+
+  function deselectAllSections() {
+    setSelectedSectionIds([]);
+  }
+
   function toggleSection(secId: string) {
     setSelectedSectionIds((prev) =>
       prev.includes(secId) ? prev.filter((id) => id !== secId) : [...prev, secId]
     );
   }
 
-  function toggleClassroom(roomId: string) {
-    setSelectedClassroomIds((prev) =>
-      prev.includes(roomId) ? prev.filter((id) => id !== roomId) : [...prev, roomId]
-    );
-  }
-
   async function handleSubmit(generateSeating: boolean) {
+    if (loading) return;
     setError('');
-    if (!subjectId) {
-      setError('Please select a subject.');
+    if (!cohortId || !subjectId) {
+      setError('Please select an academic cohort and subject.');
       return;
     }
     if (selectedSectionIds.length === 0) {
@@ -300,32 +386,48 @@ export function ExaminationModal({
       return;
     }
     if (selectedClassroomIds.length === 0) {
-      setError('Please select at least one classroom.');
+      setError('No permanent classrooms resolved for the selected sections.');
       return;
     }
     if (durationMinutes <= 0) {
       setError('End time must be after start time.');
       return;
     }
+    const startMs = new Date(`${examDate}T${startTime}:00+05:30`).getTime();
+    const pubMs = new Date(`${pubDate}T${pubTime}:00+05:30`).getTime();
+    if (Number.isNaN(pubMs) || pubMs >= startMs) {
+      setError('Publication time must be before the examination start time.');
+      return;
+    }
     if (generateSeating && requiredSeats > selectedCapacity) {
       setError(
-        `Insufficient classroom capacity (${selectedCapacity} usable seats) for ${requiredSeats} students. Select additional classrooms.`
+        `Insufficient classroom capacity (${selectedCapacity} usable seats) for ${requiredSeats} students.`
       );
       return;
     }
 
     setLoading(true);
+    setProgressStage(
+      generateSeating
+        ? 'Validating student rosters & classroom availability...'
+        : 'Validating examination schedule...'
+    );
     try {
       const startIso = new Date(`${examDate}T${startTime}:00+05:30`).toISOString();
       const endIso = new Date(`${examDate}T${endTime}:00+05:30`).toISOString();
       const pubIso = new Date(`${pubDate}T${pubTime}:00+05:30`).toISOString();
+      const idempotencyKey = crypto.randomUUID();
+
+      if (generateSeating) {
+        setProgressStage('Generating conflict-free seating & assigning sets...');
+      }
 
       const res = await api.post('/examinations', {
         cohortId,
         subjectId,
         subjectCode: selectedSubject?.code,
         title: title.trim(),
-        examType: examType === 'OTHER' && customExamType.trim() ? customExamType.trim().toUpperCase().replace(/\s+/g, '_') : examType,
+        examType,
         examDate,
         session,
         startTime: startIso,
@@ -335,14 +437,17 @@ export function ExaminationModal({
         classroomIds: selectedClassroomIds,
         instructions: instructions.trim() || undefined,
         generateSeating,
+        idempotencyKey,
       });
 
+      setProgressStage('Completed');
       onCreated(res.data?.data);
       onClose();
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to create examination.'));
     } finally {
       setLoading(false);
+      setProgressStage('');
     }
   }
 
@@ -388,6 +493,12 @@ export function ExaminationModal({
           {error}
         </div>
       )}
+      {loading && progressStage && (
+        <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 text-xs flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>{progressStage}</span>
+        </div>
+      )}
 
       {/* Academic Year & Cohort */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -397,7 +508,7 @@ export function ExaminationModal({
           </label>
           <select
             value={academicYearId}
-            onChange={(e) => setAcademicYearId(e.target.value)}
+            onChange={(e) => handleAcademicYearChange(e.target.value)}
             className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
           >
             {academicYears.map((y) => (
@@ -414,7 +525,7 @@ export function ExaminationModal({
           </label>
           <select
             value={cohortId}
-            onChange={(e) => setCohortId(e.target.value)}
+            onChange={(e) => handleCohortChange(e.target.value)}
             className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
           >
             {filteredCohorts.map((c) => (
@@ -451,30 +562,19 @@ export function ExaminationModal({
 
         <div>
           <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-            Exam Type
+            Exam Unit
           </label>
-          <div className="flex gap-2">
-            <select
-              value={examType}
-              onChange={(e) => setExamType(e.target.value)}
-              className="flex-1 h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
-            >
-              {EXAM_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            {examType === 'OTHER' && (
-              <input
-                type="text"
-                placeholder="Custom Unit/Exam"
-                value={customExamType}
-                onChange={(e) => setCustomExamType(e.target.value)}
-                className="flex-1 h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
-              />
-            )}
-          </div>
+          <select
+            value={examType}
+            onChange={(e) => setExamType(e.target.value)}
+            className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]"
+          >
+            {EXAM_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -498,12 +598,12 @@ export function ExaminationModal({
       <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-primary)]/50 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-xs font-semibold">Sections &amp; Mapped Faculty</div>
+            <div className="text-xs font-semibold">Section-Wise Faculty, Roster &amp; Permanent Classroom Allocation</div>
             <div className="text-xs text-[var(--text-secondary)]">
-              Faculty: {allocatedFacultyNames.length > 0 ? allocatedFacultyNames.join(', ') : 'Select a mapped section'}
+              Selected: {selectedMappings.length} section(s) • {requiredSeats} students • {selectedCapacity} usable seats
             </div>
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(['ALL', 'GROUP_A', 'GROUP_B'] as const).map((g) => (
               <button
                 key={g}
@@ -518,43 +618,97 @@ export function ExaminationModal({
                 {g === 'ALL' ? 'All Groups' : g === 'GROUP_A' ? 'Group A' : 'Group B'}
               </button>
             ))}
+            {subjectMappings.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={selectAllVisibleSections}
+                  className="px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)]"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={deselectAllSections}
+                  className="px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)]"
+                >
+                  Deselect All
+                </button>
+              </>
+            )}
           </div>
         </div>
 
         {subjectMappings.length === 0 ? (
           <div className="text-xs text-amber-600 dark:text-amber-400">
-            No active faculty-subject-section mappings found for this filter.
+            No active faculty-subject-section mappings found for this cohort and filter.
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {subjectMappings.map((m) => {
               const checked = selectedSectionIds.includes(m.sectionId);
+              const permRoomNo = SECTION_DEFAULT_ROOM[m.section.name];
+              const permRoom = permRoomNo ? roomByNumber.get(permRoomNo) : undefined;
+              const conflictTitle = permRoomNo ? classroomConflictByNumber.get(permRoomNo) : undefined;
               return (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => toggleSection(m.sectionId)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-2 transition ${
+                  className={`p-3 rounded-xl border text-left transition space-y-1 ${
                     checked
-                      ? 'bg-[var(--selected-bg)] border-[var(--accent-primary)] text-[var(--accent-primary)]'
+                      ? 'bg-[var(--selected-bg)] border-[var(--accent-primary)]'
                       : 'border-[var(--border-color)] bg-[var(--bg-secondary)]'
                   }`}
                 >
-                  <span>Section {m.section.name}</span>
-                  <span className="opacity-70">({m._count.rosterMemberships} students)</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">
+                      Section {m.section.name}{' '}
+                      <span className="text-[11px] font-normal text-[var(--text-secondary)]">
+                        ({m.section.group === 'GROUP_A' ? 'Group A' : 'Group B'})
+                      </span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        conflictTitle
+                          ? 'bg-red-500/15 text-red-500'
+                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {conflictTitle ? 'Occupied' : 'Available'}
+                    </span>
+                  </div>
+                  <div className="text-xs font-medium text-[var(--accent-primary)] truncate">
+                    {m.faculty.fullName}
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                    <span>{m._count.rosterMemberships} students</span>
+                    <span>
+                      ET BLOCK {permRoomNo || '—'} ({permRoom?.usableCapacity ?? 72} seats)
+                    </span>
+                  </div>
+                  {conflictTitle && (
+                    <div className="text-[10px] text-red-500 truncate">Conflict: {conflictTitle}</div>
+                  )}
                 </button>
               );
             })}
-            {selectedMappings.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowStudentsPreview((v) => !v)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)] flex items-center gap-1.5"
-              >
-                <Users className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                {showStudentsPreview ? 'Hide Students' : `View Students (${requiredSeats})`}
-              </button>
-            )}
+          </div>
+        )}
+
+        {selectedMappings.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="text-xs text-[var(--text-secondary)] truncate">
+              Faculty: {allocatedFacultyNames.join(', ')}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowStudentsPreview((v) => !v)}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)] flex items-center gap-1.5"
+            >
+              <Users className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              {showStudentsPreview ? 'Hide Students' : `View Students (${requiredSeats})`}
+            </button>
           </div>
         )}
 
@@ -616,7 +770,7 @@ export function ExaminationModal({
 
         <div>
           <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-            Start Time
+            Start Time ({format12Hour(examDate, startTime)})
           </label>
           <input
             type="time"
@@ -628,7 +782,7 @@ export function ExaminationModal({
 
         <div>
           <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-            End Time ({durationMinutes > 0 ? `${durationMinutes}m` : 'Invalid'})
+            End Time ({format12Hour(examDate, endTime)} • {durationMinutes > 0 ? `${durationMinutes}m` : 'Invalid'})
           </label>
           <input
             type="time"
@@ -653,7 +807,7 @@ export function ExaminationModal({
         </div>
         <div>
           <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-            Publication Time
+            Publication Time ({format12Hour(pubDate, pubTime)})
           </label>
           <input
             type="time"
@@ -693,22 +847,30 @@ export function ExaminationModal({
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {classrooms.map((c) => {
             const checked = selectedClassroomIds.includes(c.id);
+            const conflictTitle = classroomConflictByNumber.get(c.roomNumber);
+            const mappedSection = Object.entries(SECTION_DEFAULT_ROOM).find(([, r]) => r === c.roomNumber)?.[0];
             return (
-              <button
+              <div
                 key={c.id}
-                type="button"
-                onClick={() => toggleClassroom(c.id)}
                 className={`p-2.5 rounded-xl border text-left transition ${
                   checked
                     ? 'bg-[var(--selected-bg)] border-[var(--accent-primary)]'
-                    : 'border-[var(--border-color)] bg-[var(--bg-secondary)]'
+                    : 'border-[var(--border-color)] bg-[var(--bg-secondary)] opacity-70'
                 }`}
               >
-                <div className="text-xs font-semibold">Room {c.roomNumber}</div>
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span>Room {c.roomNumber}</span>
+                  {mappedSection && (
+                    <span className="text-[10px] font-mono text-[var(--accent-primary)]">{mappedSection}</span>
+                  )}
+                </div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
                   {c.block} • {c.usableCapacity} seats
                 </div>
-              </button>
+                {conflictTitle && (
+                  <div className="text-[10px] text-red-500 truncate mt-0.5">Occupied: {conflictTitle}</div>
+                )}
+              </div>
             );
           })}
         </div>

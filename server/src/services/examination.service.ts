@@ -24,6 +24,7 @@ export interface CreateExaminationInput {
   instructions?: string;
   generateSeating?: boolean;
   isTestRecord?: boolean;
+  idempotencyKey?: string;
   createdById: string;
   createdByRole?: string;
 }
@@ -37,11 +38,23 @@ const SECTION_DEFAULT_ROOM: Record<string, string> = {
   A6: '3060',
 };
 
+function formatIstShort(d: Date): string {
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 async function resolveSectionClassroomMap(
-  tx: Prisma.TransactionClient,
+  db: Prisma.TransactionClient | typeof prisma,
   sectionIds: string[]
 ) {
-  const sections = await tx.section.findMany({
+  const sections = await db.section.findMany({
     where: { id: { in: sectionIds } },
     include: { defaultClassroom: true },
   });
@@ -51,7 +64,7 @@ async function resolveSectionClassroomMap(
     .filter(Boolean);
   const fallbackRooms =
     roomNumbersNeeded.length > 0
-      ? await tx.classroom.findMany({ where: { roomNumber: { in: roomNumbersNeeded }, isActive: true } })
+      ? await db.classroom.findMany({ where: { roomNumber: { in: roomNumbersNeeded }, isActive: true } })
       : [];
   const fallbackByNumber = new Map(fallbackRooms.map((r) => [r.roomNumber, r]));
 
@@ -382,10 +395,263 @@ export async function generateSeatingInTx(
 
   await tx.examination.update({
     where: { id: examinationId },
-    data: { status: 'PENDING_REVIEW', publicationConfirmed: false, rejectionReason: null },
+    data: { status: 'PENDING_APPROVAL', publicationConfirmed: false, rejectionReason: null },
   });
 
   return { version, totalAllocated: allocations.length, setDistribution, validationResult };
+}
+
+const recentIdempotencyResults = new Map<string, { examId: string; expiresAt: number }>();
+
+async function computeSeatingOutsideTx(params: {
+  cohortId: string;
+  subjectId: string;
+  startTime: Date;
+  sectionIds: string[];
+  classroomIds: string[];
+  examinationId?: string;
+  seed?: string;
+}) {
+  const { cohortId, subjectId, startTime, sectionIds, classroomIds, examinationId, seed } = params;
+
+  const [mappings, seats, adjacencies, sectionClassroomMap, classrooms] = await Promise.all([
+    prisma.facultySubjectMapping.findMany({
+      where: {
+        cohortId,
+        subjectId,
+        sectionId: { in: sectionIds },
+        isActive: true,
+      },
+      include: {
+        section: { select: { id: true, name: true } },
+        rosterMemberships: {
+          include: {
+            student: { select: { id: true, registrationNumber: true, fullName: true, isActive: true } },
+          },
+        },
+      },
+    }),
+    prisma.classroomSeat.findMany({
+      where: { classroomId: { in: classroomIds }, isDisabled: false },
+    }),
+    prisma.seatAdjacency.findMany({
+      where: { classroomId: { in: classroomIds } },
+    }),
+    resolveSectionClassroomMap(prisma, sectionIds),
+    prisma.classroom.findMany({
+      where: { id: { in: classroomIds }, isActive: true },
+      select: { id: true, roomNumber: true, usableCapacity: true },
+    }),
+  ]);
+
+  const seenStudentIds = new Set<string>();
+  const studentSnapshot: Array<{
+    studentId: string;
+    registrationNumber: string;
+    fullName: string;
+    sectionId: string;
+    sectionName: string;
+  }> = [];
+
+  for (const m of mappings) {
+    for (const rm of m.rosterMemberships) {
+      if (!rm.student.isActive) continue;
+      if (seenStudentIds.has(rm.studentId)) continue;
+      seenStudentIds.add(rm.studentId);
+      studentSnapshot.push({
+        studentId: rm.studentId,
+        registrationNumber: rm.student.registrationNumber,
+        fullName: rm.student.fullName,
+        sectionId: m.sectionId,
+        sectionName: m.section.name,
+      });
+    }
+  }
+
+  if (studentSnapshot.length === 0) {
+    throw new AppError(
+      422,
+      'NO_STUDENTS',
+      'No students found in the permanent semester roster for the selected subject and section.'
+    );
+  }
+
+  const studentIds = studentSnapshot.map((s) => s.studentId);
+  const [priorAllocations, currentAllocations] = await Promise.all([
+    prisma.seatingAllocation.findMany({
+      where: {
+        studentId: { in: studentIds },
+        allocationVersion: { isCurrent: true },
+        examination: {
+          subjectId,
+          ...(examinationId ? { id: { not: examinationId } } : {}),
+          status: { notIn: ['CANCELLED', 'REJECTED', 'DRAFT'] },
+        },
+      },
+      include: {
+        examination: {
+          select: { id: true, examType: true, examDate: true, startTime: true, status: true },
+        },
+      },
+    }),
+    examinationId
+      ? prisma.seatingAllocation.findMany({
+          where: { examinationId, allocationVersion: { isCurrent: true } },
+          select: { studentId: true, seatId: true, questionPaperSet: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const previousArrangement =
+    currentAllocations.length > 0
+      ? new Map(
+          currentAllocations.map((a) => [
+            a.studentId,
+            { seatId: a.seatId, questionPaperSet: a.questionPaperSet },
+          ])
+        )
+      : undefined;
+
+  const currentExamOrder = startTime.getTime();
+  const historyByStudent = new Map<string, StudentHistoryEntry>();
+  const historyListByStudent = new Map<
+    string,
+    Array<{ examType: string; examDate: string; questionPaperSet: QuestionPaperSet }>
+  >();
+
+  for (const sId of studentIds) {
+    const records = priorAllocations
+      .filter((p) => p.studentId === sId)
+      .sort(
+        (a, b) =>
+          new Date(a.examination.startTime).getTime() -
+          new Date(b.examination.startTime).getTime()
+      );
+
+    const prior = records.filter((r) => new Date(r.examination.startTime).getTime() < currentExamOrder);
+    const subsequent = records.filter((r) => new Date(r.examination.startTime).getTime() > currentExamOrder);
+
+    const setCounts: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
+    for (const r of prior) setCounts[r.questionPaperSet]++;
+
+    const previousAlloc = prior[prior.length - 1];
+    const nextAlloc = subsequent[0];
+
+    historyByStudent.set(sId, {
+      previousSet: previousAlloc?.questionPaperSet ?? null,
+      nextSet: nextAlloc?.questionPaperSet ?? null,
+      setCounts,
+      lastSeatId: previousAlloc?.seatId ?? null,
+      previousSeatIds: prior.map((r) => r.seatId),
+    });
+
+    historyListByStudent.set(
+      sId,
+      records.map((r) => ({
+        examType: r.examination.examType,
+        examDate: r.examination.examDate.toISOString(),
+        questionPaperSet: r.questionPaperSet,
+      }))
+    );
+  }
+
+  const randomSeed = seed || crypto.randomBytes(16).toString('hex');
+  const allocations: ReturnType<typeof computeSeatingAllocation>['allocations'] = [];
+  const setDistribution: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
+  let totalAdjacentConflicts = 0;
+  let totalConsecutiveReps = 0;
+  let totalDuplicateSeats = 0;
+  let totalDuplicateStudents = 0;
+  let totalUnallocated = 0;
+
+  for (const secId of sectionIds) {
+    const secStudents = studentSnapshot.filter((s) => s.sectionId === secId);
+    if (secStudents.length === 0) continue;
+
+    const permRoom = sectionClassroomMap.get(secId);
+    const targetClassroomIds = permRoom ? [permRoom.classroomId] : classroomIds;
+    if (permRoom && !classroomIds.includes(permRoom.classroomId)) {
+      throw new AppError(
+        409,
+        'CLASSROOM_MAPPING_MISMATCH',
+        `Section ${permRoom.sectionName} must be allocated to its permanent classroom ${permRoom.roomNumber}.`
+      );
+    }
+
+    const roomSeats = seats.filter((s) => targetClassroomIds.includes(s.classroomId));
+    const roomSeatIds = new Set(roomSeats.map((s) => s.id));
+    const roomAdj = adjacencies.filter(
+      (a) => roomSeatIds.has(a.seatId) && roomSeatIds.has(a.adjacentSeatId)
+    );
+
+    if (secStudents.length > roomSeats.length) {
+      throw new AppError(
+        422,
+        'INSUFFICIENT_CAPACITY',
+        `Section ${permRoom?.sectionName ?? secId} has ${secStudents.length} students, exceeding classroom ${permRoom?.roomNumber ?? ''} usable capacity (${roomSeats.length}).`
+      );
+    }
+
+    const secResult = computeSeatingAllocation({
+      students: secStudents.map((s) => ({
+        studentId: s.studentId,
+        sectionId: s.sectionId,
+        history: historyByStudent.get(s.studentId),
+      })),
+      seats: roomSeats,
+      adjacencies: roomAdj,
+      seed: `${randomSeed}:${secId}`,
+      previousArrangement,
+    });
+
+    allocations.push(...secResult.allocations);
+    setDistribution.SET_A += secResult.setDistribution.SET_A;
+    setDistribution.SET_B += secResult.setDistribution.SET_B;
+    setDistribution.SET_C += secResult.setDistribution.SET_C;
+    totalAdjacentConflicts += secResult.validationResult.adjacentConflicts;
+    totalConsecutiveReps += secResult.validationResult.consecutiveRepetitions;
+    totalDuplicateSeats += secResult.validationResult.duplicateSeats;
+    totalDuplicateStudents += secResult.validationResult.duplicateStudents;
+    totalUnallocated += secResult.validationResult.unallocatedStudents;
+  }
+
+  const validationResult = {
+    valid:
+      totalAdjacentConflicts === 0 &&
+      totalConsecutiveReps === 0 &&
+      totalDuplicateSeats === 0 &&
+      totalDuplicateStudents === 0 &&
+      totalUnallocated === 0,
+    adjacentConflicts: totalAdjacentConflicts,
+    consecutiveRepetitions: totalConsecutiveReps,
+    duplicateSeats: totalDuplicateSeats,
+    duplicateStudents: totalDuplicateStudents,
+    unallocatedStudents: totalUnallocated,
+    historicalCompliancePct:
+      studentSnapshot.length > 0
+        ? Math.round(((studentSnapshot.length - totalConsecutiveReps) / studentSnapshot.length) * 100)
+        : 100,
+  };
+
+  if (allocations.length !== studentSnapshot.length || allocations.length === 0) {
+    throw new AppError(
+      422,
+      'ALLOCATION_MISMATCH',
+      `Allocated student count (${allocations.length}) does not match roster count (${studentSnapshot.length}).`
+    );
+  }
+
+  return {
+    randomSeed,
+    studentSnapshot,
+    historyListByStudent,
+    classroomIds,
+    totalUsableSeats: seats.length,
+    classrooms,
+    allocations,
+    setDistribution,
+    validationResult,
+  };
 }
 
 export async function createExamination(input: CreateExaminationInput) {
@@ -406,69 +672,240 @@ export async function createExamination(input: CreateExaminationInput) {
     start.getTime() + env.STUDENT_VISIBILITY_MINUTES * 60 * 1000
   );
 
-  return prisma.$transaction(
-    async (tx) => {
-      const cohort = await tx.academicCohort.findUnique({
-        where: { id: input.cohortId },
-        include: { academicYear: true },
-      });
-      if (!cohort) throw new AppError(404, 'COHORT_NOT_FOUND', 'Academic cohort not found.');
-
-      const subject = await tx.subject.findUnique({ where: { id: input.subjectId } });
-      if (!subject) throw new AppError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
-
-      const mappings = await tx.facultySubjectMapping.findMany({
-        where: {
-          cohortId: input.cohortId,
-          subjectId: input.subjectId,
-          sectionId: { in: input.sectionIds },
-          isActive: true,
-        },
+  // Idempotency key deduplication
+  if (input.idempotencyKey) {
+    const cached = recentIdempotencyResults.get(input.idempotencyKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      const existingExam = await prisma.examination.findUnique({
+        where: { id: cached.examId },
         include: {
-          faculty: { select: { id: true, fullName: true } },
-          section: { select: { id: true, name: true } },
-          rosterMemberships: {
-            include: { student: { select: { id: true, isActive: true } } },
+          subject: true,
+          cohort: { include: { academicYear: true } },
+          sections: { include: { section: true } },
+          reservations: { where: { status: 'ACTIVE' }, include: { classroom: true } },
+          allocationVersions: { where: { isCurrent: true } },
+        },
+      });
+      if (existingExam) return existingExam;
+    }
+  }
+
+  // Step 1-3: Batch reads and validation OUTSIDE transaction
+  const [cohort, subject, mappings, permMap] = await Promise.all([
+    prisma.academicCohort.findUnique({
+      where: { id: input.cohortId },
+      include: { academicYear: true },
+    }),
+    prisma.subject.findUnique({ where: { id: input.subjectId } }),
+    prisma.facultySubjectMapping.findMany({
+      where: {
+        cohortId: input.cohortId,
+        subjectId: input.subjectId,
+        sectionId: { in: input.sectionIds },
+        isActive: true,
+      },
+      include: {
+        faculty: { select: { id: true, fullName: true } },
+        section: { select: { id: true, name: true } },
+        rosterMemberships: {
+          include: { student: { select: { id: true, isActive: true } } },
+        },
+      },
+    }),
+    resolveSectionClassroomMap(prisma, input.sectionIds),
+  ]);
+
+  if (!cohort) throw new AppError(404, 'COHORT_NOT_FOUND', 'Academic cohort not found.');
+  if (!subject) throw new AppError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+
+  if (mappings.length !== input.sectionIds.length) {
+    throw new AppError(
+      422,
+      'MISSING_MAPPING',
+      'One or more selected sections do not have an active faculty-subject mapping.'
+    );
+  }
+
+  if (
+    input.createdByRole === 'FACULTY' &&
+    mappings.some((m) => m.facultyUserId !== input.createdById)
+  ) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      'You can only create examinations for your own assigned subjects and sections.'
+    );
+  }
+
+  const activeStudentIds = new Set<string>();
+  for (const m of mappings) {
+    for (const rm of m.rosterMemberships) {
+      if (rm.student.isActive) activeStudentIds.add(rm.studentId);
+    }
+  }
+
+  if (activeStudentIds.size === 0) {
+    throw new AppError(
+      422,
+      'EMPTY_ROSTER',
+      'Cannot create an examination with zero mapped students. Please upload the permanent roster first.'
+    );
+  }
+
+  // Enforce permanent Section -> Classroom mapping (A1->3010 ... A6->3060)
+  const resolvedClassroomIds = [
+    ...new Set(
+      input.sectionIds
+        .map((secId) => permMap.get(secId)?.classroomId ?? input.classroomIds[0])
+        .filter(Boolean)
+    ),
+  ];
+  input.classroomIds = resolvedClassroomIds;
+
+  const studentIdList = [...activeStudentIds];
+  const [duplicateExam, classrooms, classroomConflicts, overlappingExams] = await Promise.all([
+    prisma.examination.findFirst({
+      where: {
+        cohortId: input.cohortId,
+        subjectId: input.subjectId,
+        examType: input.examType,
+        startTime: start,
+        status: { notIn: ['CANCELLED', 'REJECTED'] },
+        sections: { some: { sectionId: { in: input.sectionIds } } },
+      },
+      select: { id: true, title: true },
+    }),
+    prisma.classroom.findMany({
+      where: { id: { in: input.classroomIds }, isActive: true },
+    }),
+    prisma.classroomReservation.findMany({
+      where: {
+        classroomId: { in: input.classroomIds },
+        status: 'ACTIVE',
+        startTime: { lt: end },
+        endTime: { gt: start },
+        examination: { status: { notIn: ['CANCELLED', 'REJECTED'] } },
+      },
+      include: {
+        classroom: { select: { roomNumber: true } },
+        examination: { select: { title: true, startTime: true, endTime: true } },
+      },
+    }),
+    prisma.examination.findMany({
+      where: {
+        status: { notIn: ['CANCELLED', 'REJECTED'] },
+        startTime: { lt: end },
+        endTime: { gt: start },
+      },
+      select: {
+        id: true,
+        title: true,
+        cohortId: true,
+        subjectId: true,
+        sections: { select: { sectionId: true } },
+      },
+    }),
+  ]);
+
+  if (duplicateExam) {
+    throw new AppError(
+      409,
+      'DUPLICATE_EXAMINATION',
+      `An active examination "${duplicateExam.title}" already exists for this subject, unit, section, and start time.`
+    );
+  }
+
+  if (classrooms.length !== input.classroomIds.length) {
+    throw new AppError(400, 'INVALID_CLASSROOM', 'One or more selected classrooms are inactive or not found.');
+  }
+
+  const totalCapacity = classrooms.reduce((sum, c) => sum + c.usableCapacity, 0);
+  if (totalCapacity < activeStudentIds.size) {
+    throw new AppError(
+      422,
+      'INSUFFICIENT_CAPACITY',
+      `Selected classrooms provide ${totalCapacity} usable seats, but ${activeStudentIds.size} mapped students require seating.`
+    );
+  }
+
+  if (classroomConflicts.length > 0) {
+    const c = classroomConflicts[0];
+    throw new AppError(
+      409,
+      'CLASSROOM_CONFLICT',
+      `Classroom ${c.classroom.roomNumber} is already reserved for "${c.examination.title}" (${formatIstShort(c.examination.startTime)} – ${formatIstShort(c.examination.endTime)}).`
+    );
+  }
+
+  if (overlappingExams.length > 0) {
+    const overlapExamIds = overlappingExams.map((e) => e.id);
+    const [otherAlloc, overlappingMembership] = await Promise.all([
+      prisma.seatingAllocation.findFirst({
+        where: {
+          examinationId: { in: overlapExamIds },
+          studentId: { in: studentIdList },
+          allocationVersion: { isCurrent: true },
+        },
+        select: {
+          student: { select: { registrationNumber: true } },
+          examination: { select: { title: true } },
+        },
+      }),
+      prisma.rosterMembership.findFirst({
+        where: {
+          studentId: { in: studentIdList },
+          mapping: {
+            isActive: true,
+            OR: overlappingExams.map((o) => ({
+              cohortId: o.cohortId,
+              subjectId: o.subjectId,
+              sectionId: { in: o.sections.map((s) => s.sectionId) },
+            })),
           },
         },
-      });
+        select: { student: { select: { registrationNumber: true } } },
+      }),
+    ]);
 
-      if (mappings.length !== input.sectionIds.length) {
-        throw new AppError(
-          422,
-          'MISSING_MAPPING',
-          'One or more selected sections do not have an active faculty-subject mapping.'
-        );
-      }
+    if (otherAlloc) {
+      throw new AppError(
+        409,
+        'STUDENT_CONFLICT',
+        `Student ${otherAlloc.student.registrationNumber} is already scheduled in "${otherAlloc.examination.title}" during this time window.`
+      );
+    }
+    if (overlappingMembership) {
+      throw new AppError(
+        409,
+        'STUDENT_CONFLICT',
+        `Student ${overlappingMembership.student.registrationNumber} already has an overlapping examination scheduled during this time window.`
+      );
+    }
+  }
 
-      if (
-        input.createdByRole === 'FACULTY' &&
-        mappings.some((m) => m.facultyUserId !== input.createdById)
-      ) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'You can only create examinations for your own assigned subjects and sections.'
-        );
-      }
+  // Step 4-5: Generate & verify seating OUTSIDE database transaction
+  const computedSeating = input.generateSeating
+    ? await computeSeatingOutsideTx({
+        cohortId: input.cohortId,
+        subjectId: input.subjectId,
+        startTime: start,
+        sectionIds: input.sectionIds,
+        classroomIds: input.classroomIds,
+      })
+    : null;
 
-      const activeStudentIds = new Set<string>();
-      for (const m of mappings) {
-        for (const rm of m.rosterMemberships) {
-          if (rm.student.isActive) activeStudentIds.add(rm.studentId);
-        }
-      }
+  const yearLabel = cohort.studentYear.replace('_YEAR', ' Year');
+  const semLabel = cohort.semester.replace('_SEMESTER', ' Semester');
+  const examLabel =
+    String(input.examType) === 'OTHER'
+      ? input.customExamType || 'Examination'
+      : input.examType.replace('_', ' ');
+  const title = `${yearLabel} ${semLabel} — ${subject.name} — ${examLabel} Examination`;
 
-      if (activeStudentIds.size === 0) {
-        throw new AppError(
-          422,
-          'EMPTY_ROSTER',
-          'Cannot create an examination with zero mapped students. Please upload the permanent roster first.'
-        );
-      }
-
-      // Idempotency guard against duplicate submissions
-      const duplicateExam = await tx.examination.findFirst({
+  // Step 6-8: Short atomic transaction to persist exam + allocations
+  const createdExam = await prisma.$transaction(
+    async (tx) => {
+      const concurrentDup = await tx.examination.findFirst({
         where: {
           cohortId: input.cohortId,
           subjectId: input.subjectId,
@@ -479,125 +916,34 @@ export async function createExamination(input: CreateExaminationInput) {
         },
         select: { id: true, title: true },
       });
-      if (duplicateExam) {
+      if (concurrentDup) {
         throw new AppError(
           409,
           'DUPLICATE_EXAMINATION',
-          `An active examination "${duplicateExam.title}" already exists for this subject, unit, section, and start time.`
+          `An active examination "${concurrentDup.title}" already exists for this subject, unit, section, and start time.`
         );
       }
 
-      // Enforce permanent Section -> Classroom mapping (A1->3010 ... A6->3060)
-      const permMap = await resolveSectionClassroomMap(tx, input.sectionIds);
-      const resolvedClassroomIds = [
-        ...new Set(
-          input.sectionIds.map(
-            (secId) => permMap.get(secId)?.classroomId ?? input.classroomIds[0]
-          ).filter(Boolean)
-        ),
-      ];
-      input.classroomIds = resolvedClassroomIds;
-
-      // Check classroom availability atomically
-      const classrooms = await tx.classroom.findMany({
-        where: { id: { in: input.classroomIds }, isActive: true },
-      });
-      if (classrooms.length !== input.classroomIds.length) {
-        throw new AppError(400, 'INVALID_CLASSROOM', 'One or more selected classrooms are inactive or not found.');
-      }
-
-      const totalCapacity = classrooms.reduce((sum, c) => sum + c.usableCapacity, 0);
-      if (totalCapacity < activeStudentIds.size) {
-        throw new AppError(
-          400,
-          'INSUFFICIENT_CAPACITY',
-          `Selected classrooms provide ${totalCapacity} usable seats, but ${activeStudentIds.size} mapped students require seating.`
-        );
-      }
-
-      for (const classroomId of input.classroomIds) {
-        const conflict = await tx.classroomReservation.findFirst({
-          where: {
-            classroomId,
-            status: 'ACTIVE',
-            startTime: { lt: end },
-            endTime: { gt: start },
-            examination: {
-              status: { notIn: ['CANCELLED', 'REJECTED'] },
-            },
-          },
-          include: {
-            classroom: { select: { roomNumber: true } },
-            examination: { select: { title: true } },
-          },
-        });
-        if (conflict) {
-          throw new AppError(
-            409,
-            'CLASSROOM_CONFLICT',
-            `Classroom ${conflict.classroom.roomNumber} is already reserved for "${conflict.examination.title}".`
-          );
-        }
-      }
-
-      // Check student scheduling conflicts across overlapping active examinations
-      const studentIdList = [...activeStudentIds];
-      const overlappingExams = await tx.examination.findMany({
+      const concurrentRoomConflict = await tx.classroomReservation.findFirst({
         where: {
-          status: { notIn: ['CANCELLED', 'REJECTED'] },
+          classroomId: { in: input.classroomIds },
+          status: 'ACTIVE',
           startTime: { lt: end },
           endTime: { gt: start },
+          examination: { status: { notIn: ['CANCELLED', 'REJECTED'] } },
         },
         include: {
-          sections: { select: { sectionId: true } },
+          classroom: { select: { roomNumber: true } },
+          examination: { select: { title: true } },
         },
       });
-
-      for (const other of overlappingExams) {
-        const otherAlloc = await tx.seatingAllocation.findFirst({
-          where: {
-            examinationId: other.id,
-            studentId: { in: studentIdList },
-            allocationVersion: { isCurrent: true },
-          },
-          select: { student: { select: { registrationNumber: true } } },
-        });
-        if (otherAlloc) {
-          throw new AppError(
-            409,
-            'STUDENT_CONFLICT',
-            `Student ${otherAlloc.student.registrationNumber} is already scheduled in "${other.title}" during this time window.`
-          );
-        }
-        const otherSectionIds = other.sections.map((s) => s.sectionId);
-        const overlappingMembership = await tx.rosterMembership.findFirst({
-          where: {
-            studentId: { in: studentIdList },
-            mapping: {
-              cohortId: other.cohortId,
-              subjectId: other.subjectId,
-              sectionId: { in: otherSectionIds },
-              isActive: true,
-            },
-          },
-          select: { student: { select: { registrationNumber: true } } },
-        });
-        if (overlappingMembership) {
-          throw new AppError(
-            409,
-            'STUDENT_CONFLICT',
-            `Student ${overlappingMembership.student.registrationNumber} already has "${other.title}" scheduled during this time window.`
-          );
-        }
+      if (concurrentRoomConflict) {
+        throw new AppError(
+          409,
+          'CLASSROOM_CONFLICT',
+          `Classroom ${concurrentRoomConflict.classroom.roomNumber} is already reserved for "${concurrentRoomConflict.examination.title}".`
+        );
       }
-
-      const yearLabel = cohort.studentYear.replace('_YEAR', ' Year');
-      const semLabel = cohort.semester.replace('_SEMESTER', ' Semester');
-      const examLabel =
-        String(input.examType) === 'OTHER'
-          ? input.customExamType || 'Examination'
-          : input.examType.replace('_', ' ');
-      const title = `${yearLabel} ${semLabel} — ${subject.name} — ${examLabel} Examination`;
 
       const exam = await tx.examination.create({
         data: {
@@ -612,7 +958,7 @@ export async function createExamination(input: CreateExaminationInput) {
           endTime: end,
           publicationTime: pubTime,
           visibilityEndTime,
-          status: 'DRAFT',
+          status: computedSeating ? 'PENDING_APPROVAL' : 'DRAFT',
           instructions: input.instructions,
           isTestRecord: Boolean(input.isTestRecord ?? false),
           createdById: input.createdById,
@@ -639,8 +985,38 @@ export async function createExamination(input: CreateExaminationInput) {
         })),
       });
 
-      if (input.generateSeating) {
-        await generateSeatingInTx(tx, exam.id, input.createdById, undefined, input.createdByRole);
+      if (computedSeating) {
+        const version = await tx.allocationVersion.create({
+          data: {
+            examinationId: exam.id,
+            versionNumber: 1,
+            generatedById: input.createdById,
+            randomSeed: computedSeating.randomSeed,
+            studentSnapshot: {
+              totalStudents: computedSeating.studentSnapshot.length,
+              students: computedSeating.studentSnapshot.map((s) => ({
+                ...s,
+                previousSets: computedSeating.historyListByStudent.get(s.studentId) ?? [],
+              })),
+            },
+            classroomSnapshot: {
+              classroomIds: computedSeating.classroomIds,
+              totalUsableSeats: computedSeating.totalUsableSeats,
+              rooms: computedSeating.classrooms,
+            },
+            setDistribution: computedSeating.setDistribution,
+            validationResult: computedSeating.validationResult as unknown as Prisma.InputJsonValue,
+            isCurrent: true,
+          },
+        });
+
+        await tx.seatingAllocation.createMany({
+          data: computedSeating.allocations.map((a) => ({
+            examinationId: exam.id,
+            allocationVersionId: version.id,
+            ...a,
+          })),
+        });
       }
 
       return tx.examination.findUnique({
@@ -654,8 +1030,17 @@ export async function createExamination(input: CreateExaminationInput) {
         },
       });
     },
-    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 60000 }
+    { timeout: 20000 }
   );
+
+  if (input.idempotencyKey && createdExam) {
+    recentIdempotencyResults.set(input.idempotencyKey, {
+      examId: createdExam.id,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+  }
+
+  return createdExam;
 }
 
 export async function generateSeatingForExamination(
@@ -664,9 +1049,101 @@ export async function generateSeatingForExamination(
   seed?: string,
   actorRole?: string
 ) {
+  const exam = await prisma.examination.findUnique({
+    where: { id: examinationId },
+    include: {
+      sections: true,
+      reservations: { where: { status: 'ACTIVE' } },
+    },
+  });
+
+  if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+  if (
+    actorRole === 'FACULTY' &&
+    exam.createdById !== generatedById &&
+    !exam.sections.some((s) => s.facultyUserId === generatedById)
+  ) {
+    throw new AppError(403, 'FORBIDDEN', 'You can only generate seating for your own examinations.');
+  }
+  if (
+    ['PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(
+      exam.status
+    )
+  ) {
+    throw new AppError(
+      409,
+      'EXAM_LOCKED',
+      'Cannot regenerate seating for a scheduled, published, ongoing, completed, or cancelled examination. Withdraw publication first.'
+    );
+  }
+
+  const computed = await computeSeatingOutsideTx({
+    cohortId: exam.cohortId,
+    subjectId: exam.subjectId,
+    startTime: exam.startTime,
+    sectionIds: exam.sections.map((s) => s.sectionId),
+    classroomIds: exam.reservations.map((r) => r.classroomId),
+    examinationId,
+    seed,
+  });
+
   return prisma.$transaction(
-    (tx) => generateSeatingInTx(tx, examinationId, generatedById, seed, actorRole),
-    { timeout: 60000 }
+    async (tx) => {
+      await tx.allocationVersion.updateMany({
+        where: { examinationId, isCurrent: true },
+        data: { isCurrent: false },
+      });
+
+      const lastVersion = await tx.allocationVersion.findFirst({
+        where: { examinationId },
+        orderBy: { versionNumber: 'desc' },
+      });
+
+      const version = await tx.allocationVersion.create({
+        data: {
+          examinationId,
+          versionNumber: (lastVersion?.versionNumber ?? 0) + 1,
+          generatedById,
+          randomSeed: computed.randomSeed,
+          studentSnapshot: {
+            totalStudents: computed.studentSnapshot.length,
+            students: computed.studentSnapshot.map((s) => ({
+              ...s,
+              previousSets: computed.historyListByStudent.get(s.studentId) ?? [],
+            })),
+          },
+          classroomSnapshot: {
+            classroomIds: computed.classroomIds,
+            totalUsableSeats: computed.totalUsableSeats,
+            rooms: computed.classrooms,
+          },
+          setDistribution: computed.setDistribution,
+          validationResult: computed.validationResult as unknown as Prisma.InputJsonValue,
+          isCurrent: true,
+        },
+      });
+
+      await tx.seatingAllocation.createMany({
+        data: computed.allocations.map((a) => ({
+          examinationId,
+          allocationVersionId: version.id,
+          ...a,
+        })),
+      });
+
+      await tx.examination.update({
+        where: { id: examinationId },
+        data: { status: 'PENDING_APPROVAL', publicationConfirmed: false, rejectionReason: null },
+      });
+
+      return {
+        version,
+        totalAllocated: computed.allocations.length,
+        setDistribution: computed.setDistribution,
+        validationResult: computed.validationResult,
+      };
+    },
+    { timeout: 20000 }
   );
 }
 
@@ -1244,7 +1721,7 @@ export async function verifyExaminationAllocation(
 
   if (
     totalMandatoryConflicts === 0 &&
-    ['DRAFT', 'ALLOCATED', 'PENDING_REVIEW', 'RETURNED_FOR_CORRECTION'].includes(exam.status)
+    ['DRAFT', 'ALLOCATED', 'PENDING_APPROVAL', 'RETURNED_FOR_CORRECTION'].includes(exam.status)
   ) {
     await prisma.examination.update({
       where: { id: examinationId },
@@ -1451,7 +1928,7 @@ export async function regenerateSectionSeating(
 
       await tx.examination.update({
         where: { id: examinationId },
-        data: { status: 'PENDING_REVIEW', publicationConfirmed: false, rejectionReason: null },
+        data: { status: 'PENDING_APPROVAL', publicationConfirmed: false, rejectionReason: null },
       });
 
       return { version, totalAllocated: combined.length, setDistribution };
