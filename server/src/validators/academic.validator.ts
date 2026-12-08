@@ -41,9 +41,9 @@ export const createSubjectSchema = z.object({
   name: z.string().min(2, 'Subject name is required').trim(),
   code: z.string().min(2, 'Subject code is required').trim().toUpperCase(),
   abbreviation: z.string().max(16).trim().optional(),
-  cohortId: z.string().uuid(),
+  cohortId: z.string().uuid().optional(),
   department: z.string().optional().default('Computer Science and Engineering'),
-  applicableGroups: z.array(z.enum(['GROUP_A', 'GROUP_B'])).min(1),
+  applicableGroups: z.array(z.enum(['GROUP_A', 'GROUP_B'])).min(1).optional(),
   applicableSections: z.array(z.string()).min(1),
   facultyAssignments: z
     .array(

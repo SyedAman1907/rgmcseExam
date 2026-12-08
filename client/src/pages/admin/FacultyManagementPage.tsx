@@ -1,10 +1,18 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, KeyRound, Edit2, UserCheck, UserX, Loader2 } from 'lucide-react';
+import { Plus, Search, KeyRound, Edit2, UserCheck, UserX, Loader2, BookOpen, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { Modal } from '../../components/ui/Modal';
 import { getApiErrorMessage } from '../../utils/download';
 import { DashboardSkeleton } from '../../components/TextShimmer';
+
+interface FacultyMappingItem {
+  id: string;
+  cohortId?: string;
+  subject?: { id: string; name: string; code: string; abbreviation?: string };
+  section?: { id: string; name: string; group: string };
+  studentCount?: number;
+}
 
 interface FacultyRecord {
   id: string;
@@ -17,6 +25,24 @@ interface FacultyRecord {
   isActive: boolean;
   assignedSubjects?: string;
   assignedSections?: string;
+  assignedGroup?: string;
+  totalAssignedStudents?: number;
+  facultyMappings?: FacultyMappingItem[];
+}
+
+interface SubjectOption {
+  id: string;
+  name: string;
+  code: string;
+  abbreviation: string;
+  cohortId: string;
+  applicableSections: string[];
+}
+
+interface SectionOption {
+  id: string;
+  name: string;
+  group: string;
 }
 
 export default function FacultyManagementPage() {
@@ -26,6 +52,10 @@ export default function FacultyManagementPage() {
   const [editing, setEditing] = useState<FacultyRecord | null>(null);
   const [resetTarget, setResetTarget] = useState<FacultyRecord | null>(null);
   const [newPassword, setNewPassword] = useState('Faculty@2026');
+  const [assignTarget, setAssignTarget] = useState<FacultyRecord | null>(null);
+  const [assignSubjectId, setAssignSubjectId] = useState('');
+  const [assignSectionId, setAssignSectionId] = useState('');
+  const [assignSaving, setAssignSaving] = useState(false);
 
   const [fullName, setFullName] = useState('');
   const [facultyId, setFacultyId] = useState('');
@@ -42,6 +72,16 @@ export default function FacultyManagementPage() {
       const res = await api.get('/faculty', { params: { search: search || undefined, limit: 100 } });
       return res.data.data?.items ?? [];
     },
+  });
+
+  const { data: subjectOptions = [] } = useQuery<SubjectOption[]>({
+    queryKey: ['subjects'],
+    queryFn: async () => (await api.get('/subjects')).data.data ?? [],
+  });
+
+  const { data: sectionOptions = [] } = useQuery<SectionOption[]>({
+    queryKey: ['sections'],
+    queryFn: async () => (await api.get('/sections')).data.data ?? [],
   });
 
   function openAddModal() {
@@ -122,6 +162,61 @@ export default function FacultyManagementPage() {
     }
   }
 
+  function openAssignModal(rec: FacultyRecord) {
+    setAssignTarget(rec);
+    setAssignSubjectId(subjectOptions[0]?.id ?? '');
+    setAssignSectionId(sectionOptions[0]?.id ?? '');
+    setError('');
+  }
+
+  async function handleAddAssignment() {
+    if (!assignTarget || !assignSubjectId || !assignSectionId) return;
+    setError('');
+    setAssignSaving(true);
+    try {
+      const selectedSub = subjectOptions.find((s) => s.id === assignSubjectId);
+      await api.post('/mappings', {
+        facultyUserId: assignTarget.id,
+        subjectId: assignSubjectId,
+        sectionId: assignSectionId,
+        cohortId: selectedSub?.cohortId,
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['faculty'] }),
+        qc.invalidateQueries({ queryKey: ['subjects'] }),
+        qc.invalidateQueries({ queryKey: ['mappings'] }),
+      ]);
+      const refreshed = await api.get('/faculty', { params: { search: search || undefined, limit: 100 } });
+      const updatedTarget = (refreshed.data.data?.items ?? []).find((x: FacultyRecord) => x.id === assignTarget.id);
+      if (updatedTarget) setAssignTarget(updatedTarget);
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    } finally {
+      setAssignSaving(false);
+    }
+  }
+
+  async function handleRemoveAssignment(mappingId: string) {
+    if (!assignTarget) return;
+    setError('');
+    setAssignSaving(true);
+    try {
+      await api.delete(`/mappings/${mappingId}`);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['faculty'] }),
+        qc.invalidateQueries({ queryKey: ['subjects'] }),
+        qc.invalidateQueries({ queryKey: ['mappings'] }),
+      ]);
+      const refreshed = await api.get('/faculty', { params: { search: search || undefined, limit: 100 } });
+      const updatedTarget = (refreshed.data.data?.items ?? []).find((x: FacultyRecord) => x.id === assignTarget.id);
+      if (updatedTarget) setAssignTarget(updatedTarget);
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    } finally {
+      setAssignSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -165,6 +260,8 @@ export default function FacultyManagementPage() {
                   <th className="py-2.5 px-3 font-medium">Email</th>
                   <th className="py-2.5 px-3 font-medium">Subjects</th>
                   <th className="py-2.5 px-3 font-medium">Sections</th>
+                  <th className="py-2.5 px-3 font-medium">Group</th>
+                  <th className="py-2.5 px-3 font-medium">Students</th>
                   <th className="py-2.5 px-3 font-medium">Status</th>
                   <th className="py-2.5 px-3 font-medium text-right">Actions</th>
                 </tr>
@@ -179,8 +276,10 @@ export default function FacultyManagementPage() {
                     </td>
                     <td className="py-2.5 px-3 font-mono text-xs">{f.facultyId || '—'}</td>
                     <td className="py-2.5 px-3 text-xs">{f.email}</td>
-                    <td className="py-2.5 px-3 text-xs">{f.assignedSubjects || '—'}</td>
+                    <td className="py-2.5 px-3 text-xs font-medium">{f.assignedSubjects || '—'}</td>
                     <td className="py-2.5 px-3 text-xs">{f.assignedSections || '—'}</td>
+                    <td className="py-2.5 px-3 text-xs">{f.assignedGroup || '—'}</td>
+                    <td className="py-2.5 px-3 text-xs font-mono">{f.totalAssignedStudents ?? 0}</td>
                     <td className="py-2.5 px-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-xs font-medium ${
@@ -194,6 +293,14 @@ export default function FacultyManagementPage() {
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          title="Assign Subjects"
+                          onClick={() => openAssignModal(f)}
+                          className="p-1.5 rounded-lg border border-[var(--border-color)] hover:border-[var(--accent-primary)] text-[var(--accent-primary)]"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           title="Edit"
@@ -361,6 +468,103 @@ export default function FacultyManagementPage() {
             onChange={(e) => setNewPassword(e.target.value)}
             className="w-full h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] font-mono"
           />
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(assignTarget)}
+        onClose={() => setAssignTarget(null)}
+        title="Assign Subjects & Sections"
+        subtitle={assignTarget ? `${assignTarget.fullName} (${assignTarget.email})` : undefined}
+        footer={
+          <button
+            type="button"
+            onClick={() => setAssignTarget(null)}
+            className="h-9 px-4 rounded-xl border border-[var(--border-color)] text-xs font-medium"
+          >
+            Close
+          </button>
+        }
+      >
+        {error && (
+          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-[var(--error)] text-xs">
+            {error}
+          </div>
+        )}
+        <div className="space-y-4">
+          <div>
+            <div className="text-xs font-semibold text-[var(--text-secondary)] mb-2">Current Assignments</div>
+            {!assignTarget?.facultyMappings?.length ? (
+              <div className="p-3 rounded-xl border border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
+                No active subject-section mappings assigned.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto">
+                {assignTarget.facultyMappings.map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+                  >
+                    <div>
+                      <span className="font-semibold text-[var(--accent-primary)]">
+                        {m.subject?.abbreviation || m.subject?.code}
+                      </span>{' '}
+                      <span className="text-[var(--text-primary)]">{m.subject?.name}</span>
+                      <span className="mx-1.5 text-[var(--text-secondary)]">•</span>
+                      <span className="font-mono font-semibold">{m.section?.name}</span>
+                      <span className="ml-2 text-[var(--text-secondary)]">({m.studentCount ?? 0} students)</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={assignSaving}
+                      onClick={() => void handleRemoveAssignment(m.id)}
+                      title="Remove assignment"
+                      className="p-1.5 rounded-lg border border-[var(--border-color)] hover:border-red-500 text-red-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-[var(--border-color)] space-y-2">
+            <div className="text-xs font-semibold text-[var(--text-secondary)]">Add or Reassign Section</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select
+                value={assignSubjectId}
+                onChange={(e) => setAssignSubjectId(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+              >
+                {subjectOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.abbreviation} — {s.name} ({s.code})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={assignSectionId}
+                onChange={(e) => setAssignSectionId(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+              >
+                {sectionOptions.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.name} ({sec.group === 'GROUP_A' ? 'Group A' : 'Group B'})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={assignSaving || !assignSubjectId || !assignSectionId}
+              onClick={() => void handleAddAssignment()}
+              className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white text-xs font-semibold flex items-center gap-1.5"
+            >
+              {assignSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Save Assignment
+            </button>
+          </div>
         </div>
       </Modal>
     </div>

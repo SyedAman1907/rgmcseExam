@@ -7,10 +7,12 @@ import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // List permanent faculty-subject-section mappings with actual student counts
 router.get('/', authorize('ADMIN', 'FACULTY'), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
@@ -147,7 +149,12 @@ router.post(
       return sendSuccess(res, mapping, 'Mapping saved successfully', 201);
       }
 
-      const resolvedCohortId = cohortId!;
+      const resolvedCohortId =
+        cohortId ||
+        (await prisma.academicCohort.findFirst({ where: { isActive: true }, select: { id: true } }))?.id;
+      if (!resolvedCohortId) {
+        throw new AppError(400, 'COHORT_REQUIRED', 'No active academic cohort found.');
+      }
       const mapping = await prisma.$transaction(async (tx) => {
         const upserted = await tx.facultySubjectMapping.upsert({
           where: {

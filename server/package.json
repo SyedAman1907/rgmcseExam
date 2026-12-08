@@ -20,7 +20,10 @@
     "prisma:migrate": "npx prisma migrate deploy",
     "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts",
     "admin:bootstrap": "tsx src/scripts/bootstrapAdmin.ts",
-    "admin:reset-password": "tsx src/scripts/resetAdminPassword.ts"
+    "admin:reset-password": "tsx src/scripts/resetAdminPassword.ts",
+    "mappings:preview": "tsx src/scripts/repairOfficialMappings.ts --preview",
+    "mappings:apply": "tsx src/scripts/repairOfficialMappings.ts --apply",
+    "mappings:verify": "tsx src/scripts/repairOfficialMappings.ts --verify"
   },
   "dependencies": {
     "@prisma/client": "^6.5.0",

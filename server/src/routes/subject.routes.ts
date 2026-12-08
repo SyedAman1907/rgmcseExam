@@ -7,11 +7,13 @@ import { createSubjectSchema } from '../validators/academic.validator.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 import { AppError } from '../middleware/errorHandler.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // List subjects
 router.get('/', async (req, res: Response, next: NextFunction) => {
@@ -38,14 +40,20 @@ router.get('/', async (req, res: Response, next: NextFunction) => {
             cohort: cohortMap.get(s.cohortId),
             facultyMappings: maps,
             assignedFacultyCount: new Set(maps.map((m) => m.faculty.id)).size,
-            assignedSections: s.applicableSections.join(', '),
+            sectionMappingsCount: maps.length,
+            assignedSections:
+              [...new Set(maps.map((m) => m.section?.name).filter(Boolean))].sort().join(', ') ||
+              s.applicableSections.join(', '),
           };
         });
       return sendSuccess(res, items, 'Subjects retrieved');
     }
 
     const subjects = await prisma.subject.findMany({
-      where: cohortId ? { cohortId } : undefined,
+      where: {
+        isActive: true,
+        ...(cohortId ? { cohortId } : {}),
+      },
       include: {
         cohort: { include: { academicYear: true } },
         facultyMappings: {
@@ -54,11 +62,23 @@ router.get('/', async (req, res: Response, next: NextFunction) => {
             faculty: { select: { id: true, fullName: true, facultyId: true } },
             section: { select: { id: true, name: true, group: true } },
           },
+          orderBy: { section: { name: 'asc' } },
         },
       },
       orderBy: { name: 'asc' },
     });
-    return sendSuccess(res, subjects, 'Subjects retrieved');
+
+    const formattedSubjects = subjects.map((s) => {
+      const mappedSections = [...new Set(s.facultyMappings.map((m) => m.section?.name).filter(Boolean))].sort();
+      return {
+        ...s,
+        assignedFacultyCount: new Set(s.facultyMappings.map((m) => m.facultyUserId)).size,
+        sectionMappingsCount: s.facultyMappings.length,
+        assignedSections: mappedSections.join(', ') || s.applicableSections.join(', '),
+      };
+    });
+
+    return sendSuccess(res, formattedSubjects, 'Subjects retrieved');
   } catch (err) {
     next(err);
   }
@@ -114,15 +134,32 @@ router.post(
       }
 
       const body = createSubjectSchema.parse(req.body);
+      const resolvedCohortId =
+        body.cohortId ||
+        (await prisma.academicCohort.findFirst({ where: { isActive: true }, select: { id: true } }))?.id;
+      if (!resolvedCohortId) {
+        throw new AppError(400, 'COHORT_REQUIRED', 'No active academic cohort found.');
+      }
+
+      const derivedGroups: ('GROUP_A' | 'GROUP_B')[] =
+        body.applicableGroups ??
+        Array.from(
+          new Set(
+            body.applicableSections.map((sec) =>
+              ['A1', 'A2', 'A3'].includes(sec.toUpperCase()) ? 'GROUP_A' : 'GROUP_B'
+            )
+          )
+        );
+
       const subject = await prisma.$transaction(async (tx) => {
         const created = await tx.subject.create({
           data: {
             name: body.name,
             code: body.code,
-            abbreviation: body.abbreviation,
-            cohortId: body.cohortId,
+            abbreviation: body.abbreviation || body.code,
+            cohortId: resolvedCohortId,
             department: body.department,
-            applicableGroups: body.applicableGroups,
+            applicableGroups: derivedGroups,
             applicableSections: body.applicableSections,
           },
         });
@@ -133,7 +170,7 @@ router.post(
               data: {
                 facultyUserId: assignment.facultyUserId,
                 subjectId: created.id,
-                cohortId: body.cohortId,
+                cohortId: resolvedCohortId,
                 sectionId: assignment.sectionId,
               },
             });
@@ -144,9 +181,10 @@ router.post(
           where: { id: created.id },
           include: {
             facultyMappings: {
+              where: { isActive: true },
               include: {
                 faculty: { select: { id: true, fullName: true } },
-                section: { select: { id: true, name: true } },
+                section: { select: { id: true, name: true, group: true } },
               },
             },
           },
@@ -164,6 +202,9 @@ router.post(
       });
 
       void publishRealtimeEvent('subject.updated', { entityId: subject?.id });
+      if (body.facultyAssignments && body.facultyAssignments.length > 0) {
+        void publishRealtimeEvent('mapping.updated', { entityId: subject?.id });
+      }
       return sendSuccess(res, subject, 'Subject created successfully', 201);
     } catch (err) {
       next(err);
@@ -189,8 +230,93 @@ router.patch(
         saveLocalStore(store);
         return sendSuccess(res, sub, 'Subject updated successfully');
       }
-      const updated = await prisma.subject.update({ where: { id }, data: req.body });
+      const { name, code, abbreviation, applicableSections, applicableGroups, facultyAssignments } = req.body as {
+        name?: string;
+        code?: string;
+        abbreviation?: string;
+        applicableSections?: string[];
+        applicableGroups?: ('GROUP_A' | 'GROUP_B')[];
+        facultyAssignments?: Array<{ sectionId: string; facultyUserId: string }>;
+      };
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const current = await tx.subject.findUnique({ where: { id } });
+        if (!current) throw new AppError(404, 'NOT_FOUND', 'Subject not found.');
+
+        const nextSections = Array.isArray(applicableSections) ? applicableSections : current.applicableSections;
+        const nextGroups = Array.isArray(applicableGroups)
+          ? applicableGroups
+          : Array.isArray(applicableSections)
+            ? Array.from(
+                new Set(
+                  nextSections.map((sec) =>
+                    ['A1', 'A2', 'A3'].includes(sec.toUpperCase()) ? ('GROUP_A' as const) : ('GROUP_B' as const)
+                  )
+                )
+              )
+            : current.applicableGroups;
+
+        const sub = await tx.subject.update({
+          where: { id },
+          data: {
+            ...(name ? { name: name.trim() } : {}),
+            ...(code ? { code: code.trim().toUpperCase() } : {}),
+            ...(abbreviation ? { abbreviation: abbreviation.trim().toUpperCase() } : {}),
+            ...(Array.isArray(applicableSections) ? { applicableSections: nextSections, applicableGroups: nextGroups } : {}),
+          },
+        });
+
+        if (Array.isArray(facultyAssignments)) {
+          const keepSectionIds = new Set(facultyAssignments.map((a) => a.sectionId));
+          await tx.facultySubjectMapping.updateMany({
+            where: {
+              subjectId: id,
+              cohortId: current.cohortId,
+              ...(keepSectionIds.size > 0 ? { sectionId: { notIn: [...keepSectionIds] } } : {}),
+            },
+            data: { isActive: false },
+          });
+
+          for (const assignment of facultyAssignments) {
+            if (!assignment.sectionId || !assignment.facultyUserId) continue;
+            await tx.facultySubjectMapping.upsert({
+              where: {
+                subjectId_cohortId_sectionId: {
+                  subjectId: id,
+                  cohortId: current.cohortId,
+                  sectionId: assignment.sectionId,
+                },
+              },
+              update: { facultyUserId: assignment.facultyUserId, isActive: true },
+              create: {
+                facultyUserId: assignment.facultyUserId,
+                subjectId: id,
+                cohortId: current.cohortId,
+                sectionId: assignment.sectionId,
+                isActive: true,
+              },
+            });
+          }
+        }
+
+        return tx.subject.findUnique({
+          where: { id },
+          include: {
+            facultyMappings: {
+              where: { isActive: true },
+              include: {
+                faculty: { select: { id: true, fullName: true } },
+                section: { select: { id: true, name: true, group: true } },
+              },
+            },
+          },
+        });
+      });
+
       void publishRealtimeEvent('subject.updated', { entityId: id });
+      if (Array.isArray(facultyAssignments)) {
+        void publishRealtimeEvent('mapping.updated', { entityId: id });
+      }
       return sendSuccess(res, updated, 'Subject updated successfully');
     } catch (err) {
       next(err);

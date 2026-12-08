@@ -1,10 +1,16 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Edit2, Archive, Loader2 } from 'lucide-react';
+import { Plus, Edit2, Archive, Loader2, Users } from 'lucide-react';
 import { api } from '../../services/api';
 import { Modal } from '../../components/ui/Modal';
 import { getApiErrorMessage } from '../../utils/download';
 import { DashboardSkeleton } from '../../components/TextShimmer';
+
+interface SubjectMappingItem {
+  id: string;
+  faculty?: { id: string; fullName: string; facultyId?: string | null };
+  section?: { id: string; name: string; group: string };
+}
 
 interface SubjectRecord {
   id: string;
@@ -14,7 +20,21 @@ interface SubjectRecord {
   cohortId: string;
   applicableSections: string[];
   assignedFacultyCount?: number;
+  sectionMappingsCount?: number;
   assignedSections?: string;
+  facultyMappings?: SubjectMappingItem[];
+}
+
+interface FacultyOption {
+  id: string;
+  fullName: string;
+  facultyId?: string | null;
+}
+
+interface SectionOption {
+  id: string;
+  name: string;
+  group: string;
 }
 
 const ALL_SECTIONS = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'];
@@ -23,10 +43,12 @@ export default function SubjectsPage() {
   const qc = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SubjectRecord | null>(null);
+  const [viewingSubject, setViewingSubject] = useState<SubjectRecord | null>(null);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [abbreviation, setAbbreviation] = useState('');
   const [sections, setSections] = useState<string[]>(ALL_SECTIONS);
+  const [sectionFacultyMap, setSectionFacultyMap] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -35,12 +57,23 @@ export default function SubjectsPage() {
     queryFn: async () => (await api.get('/subjects')).data.data ?? [],
   });
 
+  const { data: facultyList = [] } = useQuery<FacultyOption[]>({
+    queryKey: ['faculty', 'options'],
+    queryFn: async () => (await api.get('/faculty', { params: { limit: 100 } })).data.data?.items ?? [],
+  });
+
+  const { data: sectionList = [] } = useQuery<SectionOption[]>({
+    queryKey: ['sections'],
+    queryFn: async () => (await api.get('/sections')).data.data ?? [],
+  });
+
   function openAdd() {
     setEditing(null);
     setName('');
     setCode('');
     setAbbreviation('');
     setSections(ALL_SECTIONS);
+    setSectionFacultyMap({});
     setError('');
     setModalOpen(true);
   }
@@ -51,6 +84,13 @@ export default function SubjectsPage() {
     setCode(sub.code);
     setAbbreviation(sub.abbreviation);
     setSections(sub.applicableSections?.length ? sub.applicableSections : ALL_SECTIONS);
+    const map: Record<string, string> = {};
+    for (const m of sub.facultyMappings ?? []) {
+      if (m.section?.name && m.faculty?.id) {
+        map[m.section.name] = m.faculty.id;
+      }
+    }
+    setSectionFacultyMap(map);
     setError('');
     setModalOpen(true);
   }
@@ -63,12 +103,23 @@ export default function SubjectsPage() {
     setError('');
     setSaving(true);
     try {
+      const sectionByName = new Map(sectionList.map((s) => [s.name, s.id]));
+      const facultyAssignments = sections
+        .map((secName) => {
+          const sectionId = sectionByName.get(secName);
+          const facultyUserId = sectionFacultyMap[secName];
+          if (!sectionId || !facultyUserId) return null;
+          return { sectionId, facultyUserId };
+        })
+        .filter((x): x is { sectionId: string; facultyUserId: string } => Boolean(x));
+
       if (editing) {
         await api.patch(`/subjects/${editing.id}`, {
           name: name.trim(),
           code: code.trim().toUpperCase(),
           abbreviation: abbreviation.trim().toUpperCase(),
           applicableSections: sections,
+          ...(sectionList.length > 0 ? { facultyAssignments } : {}),
         });
       } else {
         await api.post('/subjects', {
@@ -76,9 +127,14 @@ export default function SubjectsPage() {
           code: code.trim().toUpperCase(),
           abbreviation: abbreviation.trim().toUpperCase(),
           applicableSections: sections,
+          ...(facultyAssignments.length > 0 ? { facultyAssignments } : {}),
         });
       }
-      await qc.invalidateQueries({ queryKey: ['subjects'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['subjects'] }),
+        qc.invalidateQueries({ queryKey: ['faculty'] }),
+        qc.invalidateQueries({ queryKey: ['mappings'] }),
+      ]);
       setModalOpen(false);
     } catch (err) {
       setError(getApiErrorMessage(err));
@@ -143,10 +199,24 @@ export default function SubjectsPage() {
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-xs">{s.assignedSections || s.applicableSections?.join(', ')}</td>
-                    <td className="py-2.5 px-3 text-xs">{s.assignedFacultyCount ?? 0} assigned</td>
+                    <td className="py-2.5 px-3 text-xs">
+                      <span className="font-medium">{s.assignedFacultyCount ?? 0} faculty</span>{' '}
+                      <span className="text-[var(--text-secondary)]">
+                        ({s.sectionMappingsCount ?? s.facultyMappings?.length ?? 0} sections)
+                      </span>
+                    </td>
                     <td className="py-2.5 px-3 text-right space-x-1.5">
                       <button
                         type="button"
+                        title="View Faculty Allocations"
+                        onClick={() => setViewingSubject(s)}
+                        className="p-1.5 rounded-lg border border-[var(--border-color)] hover:border-[var(--accent-primary)] text-[var(--accent-primary)]"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Edit Subject & Faculty"
                         onClick={() => openEdit(s)}
                         className="p-1.5 rounded-lg border border-[var(--border-color)] hover:border-[var(--accent-primary)]"
                       >
@@ -250,7 +320,96 @@ export default function SubjectsPage() {
               ))}
             </div>
           </div>
+          {sections.length > 0 && (
+            <div className="pt-2 border-t border-[var(--border-color)] space-y-2">
+              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                Section-Wise Faculty Mapping
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                {[...sections].sort().map((secName) => (
+                  <div key={secName} className="flex items-center gap-2">
+                    <span className="w-8 text-xs font-mono font-semibold">{secName}</span>
+                    <select
+                      value={sectionFacultyMap[secName] ?? ''}
+                      onChange={(e) =>
+                        setSectionFacultyMap((prev) => ({
+                          ...prev,
+                          [secName]: e.target.value,
+                        }))
+                      }
+                      className="flex-1 h-9 px-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+                    >
+                      <option value="">Unassigned</option>
+                      {facultyList.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.fullName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(viewingSubject)}
+        onClose={() => setViewingSubject(null)}
+        title={viewingSubject ? `${viewingSubject.name} (${viewingSubject.abbreviation})` : 'Subject Faculty'}
+        subtitle={viewingSubject ? `Subject Code: ${viewingSubject.code}` : undefined}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setViewingSubject(null)}
+              className="h-9 px-4 rounded-xl border border-[var(--border-color)] text-xs font-medium"
+            >
+              Close
+            </button>
+            {viewingSubject && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = viewingSubject;
+                  setViewingSubject(null);
+                  openEdit(target);
+                }}
+                className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold"
+              >
+                Manage Allocation
+              </button>
+            )}
+          </>
+        }
+      >
+        {!viewingSubject?.facultyMappings?.length ? (
+          <div className="p-3 rounded-xl border border-[var(--border-color)] text-xs text-[var(--text-secondary)]">
+            No faculty members are mapped to this subject yet.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {[...viewingSubject.facultyMappings]
+              .sort((a, b) => (a.section?.name ?? '').localeCompare(b.section?.name ?? ''))
+              .map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center justify-between p-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-[var(--selected-bg)] text-[var(--accent-primary)] font-mono font-semibold">
+                      {m.section?.name}
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      {m.section?.group === 'GROUP_A' ? 'Group A' : 'Group B'}
+                    </span>
+                  </div>
+                  <span className="font-medium">{m.faculty?.fullName ?? 'Unassigned'}</span>
+                </div>
+              ))}
+          </div>
+        )}
       </Modal>
     </div>
   );

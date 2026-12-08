@@ -9,10 +9,12 @@ import { recordAuditLog } from '../services/audit.service.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { adminApiLimiter } from '../config/rateLimit.js';
 import { getLocalStore, saveLocalStore, recordLocalAudit } from '../config/localStore.js';
 
 const router = Router();
 router.use(authenticate);
+router.use(adminApiLimiter);
 
 // List faculty with search, filter, pagination
 router.get('/', authorize('ADMIN', 'FACULTY'), async (req, res: Response, next: NextFunction) => {
@@ -44,9 +46,20 @@ router.get('/', authorize('ADMIN', 'FACULTY'), async (req, res: Response, next: 
             .filter((m) => m.facultyUserId === u.id && m.isActive)
             .map((m) => ({
               id: m.id,
+              cohortId: m.cohortId,
               subject: subjectById.get(m.subjectId),
               section: sectionById.get(m.sectionId),
+              studentCount: store.rosterMemberships.filter((r) => r.mappingId === m.id).length,
             }));
+          const groups = new Set(maps.map((m) => m.section?.group).filter(Boolean));
+          const assignedGroup =
+            groups.has('GROUP_A') && groups.has('GROUP_B')
+              ? 'Both Groups'
+              : groups.has('GROUP_A')
+                ? 'Group A'
+                : groups.has('GROUP_B')
+                  ? 'Group B'
+                  : '—';
           return {
             id: u.id,
             fullName: u.fullName,
@@ -59,7 +72,9 @@ router.get('/', authorize('ADMIN', 'FACULTY'), async (req, res: Response, next: 
             createdAt: u.createdAt,
             facultyMappings: maps,
             assignedSubjects: [...new Set(maps.map((m) => m.subject?.abbreviation || m.subject?.name).filter(Boolean))].join(', ') || '—',
-            assignedSections: [...new Set(maps.map((m) => m.section?.name).filter(Boolean))].join(', ') || '—',
+            assignedSections: [...new Set(maps.map((m) => m.section?.name).filter(Boolean))].sort().join(', ') || '—',
+            assignedGroup,
+            totalAssignedStudents: maps.reduce((sum, m) => sum + m.studentCount, 0),
           };
         })
         .sort((a, b) => a.fullName.localeCompare(b.fullName));
@@ -111,8 +126,9 @@ router.get('/', authorize('ADMIN', 'FACULTY'), async (req, res: Response, next: 
           facultyMappings: {
             where: { isActive: true },
             include: {
-              subject: { select: { id: true, name: true, code: true } },
+              subject: { select: { id: true, name: true, code: true, abbreviation: true } },
               section: { select: { id: true, name: true, group: true } },
+              _count: { select: { rosterMemberships: true } },
             },
           },
         },
@@ -120,9 +136,39 @@ router.get('/', authorize('ADMIN', 'FACULTY'), async (req, res: Response, next: 
       prisma.user.count({ where }),
     ]);
 
+    const formattedItems = items.map((u) => {
+      const maps = u.facultyMappings.map((m) => ({
+        id: m.id,
+        cohortId: m.cohortId,
+        subject: m.subject,
+        section: m.section,
+        studentCount: m._count.rosterMemberships,
+      }));
+      const groups = new Set(maps.map((m) => m.section?.group).filter(Boolean));
+      const assignedGroup =
+        groups.has('GROUP_A') && groups.has('GROUP_B')
+          ? 'Both Groups'
+          : groups.has('GROUP_A')
+            ? 'Group A'
+            : groups.has('GROUP_B')
+              ? 'Group B'
+              : '—';
+
+      return {
+        ...u,
+        facultyMappings: maps,
+        assignedSubjects:
+          [...new Set(maps.map((m) => m.subject?.abbreviation || m.subject?.name).filter(Boolean))].join(', ') || '—',
+        assignedSections:
+          [...new Set(maps.map((m) => m.section?.name).filter(Boolean))].sort().join(', ') || '—',
+        assignedGroup,
+        totalAssignedStudents: maps.reduce((sum, m) => sum + m.studentCount, 0),
+      };
+    });
+
     return sendSuccess(
       res,
-      { items, total, page, limit, totalPages: Math.ceil(total / limit) },
+      { items: formattedItems, total, page, limit, totalPages: Math.ceil(total / limit) },
       'Faculty list retrieved'
     );
   } catch (err) {
