@@ -1,0 +1,3 @@
+-- Rename ExamStatus enum value PENDING_REVIEW -> PENDING_APPROVAL
+-- Aligns the stored examination lifecycle with DRAFT -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> ONGOING -> COMPLETED
+ALTER TYPE "ExamStatus" RENAME VALUE 'PENDING_REVIEW' TO 'PENDING_APPROVAL';
