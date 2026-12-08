@@ -163,6 +163,21 @@ export default function ExaminationDetailPage() {
   const [notice, setNotice] = useState('');
   const [verifyModalOpen, setVerifyModalOpen] = useState(false);
   const [verificationReport, setVerificationReport] = useState<VerificationReport | null>(null);
+  const [regenComparison, setRegenComparison] = useState<{
+    totalAllocated: number;
+    seatsChanged: number;
+    setsChanged: number;
+    bothChanged: number;
+    unavoidableUnchangedSets: number;
+    seatChangePct: number;
+    setChangePct: number;
+    horizontalConflicts: number;
+    verticalConflicts: number;
+    previousUnitConflicts: number;
+    mandatoryConflicts: number;
+    versionNumber: number;
+    generatedAt: string;
+  } | null>(null);
 
   const { data: exam, isLoading } = useQuery<ExamDetail>({
     queryKey: ['examination', id],
@@ -323,8 +338,8 @@ export default function ExaminationDetailPage() {
       roomNumber: target3DAlloc?.roomNumber ?? '3010',
     };
 
-  const canGenerateSeating = ['DRAFT', 'PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED', 'VERIFIED', 'APPROVED', 'RETURNED_FOR_CORRECTION', 'REJECTED'].includes(exam.status);
-  const canApprove = isAdmin && ['PENDING_REVIEW', 'PENDING_APPROVAL', 'ALLOCATED', 'VERIFIED'].includes(exam.status) && exam.allocations.length > 0;
+  const canGenerateSeating = ['DRAFT', 'PENDING_APPROVAL', 'ALLOCATED', 'VERIFIED', 'APPROVED', 'RETURNED_FOR_CORRECTION', 'REJECTED'].includes(exam.status);
+  const canApprove = isAdmin && ['PENDING_APPROVAL', 'ALLOCATED', 'VERIFIED'].includes(exam.status) && exam.allocations.length > 0;
 
   return (
     <div className="space-y-6">
@@ -359,13 +374,16 @@ export default function ExaminationDetailPage() {
               disabled={Boolean(busyAction)}
               onClick={() =>
                 void runAction('generate', async () => {
-                  const endpoint =
-                    exam.allocations.length > 0
-                      ? `/examinations/${exam.id}/regenerate-seating`
-                      : `/examinations/${exam.id}/generate-seating`;
-                  await api.post(endpoint);
+                  const isRegen = exam.allocations.length > 0;
+                  const endpoint = isRegen
+                    ? `/examinations/${exam.id}/regenerate-seating`
+                    : `/examinations/${exam.id}/generate-seating`;
+                  const res = await api.post(endpoint);
+                  if (res.data?.data?.regenerationComparison) {
+                    setRegenComparison(res.data.data.regenerationComparison);
+                  }
                   setNotice(
-                    exam.allocations.length > 0
+                    isRegen
                       ? 'Seating regenerated with a new allocation version. Verify allocation before approval.'
                       : 'Seating generated. Verify allocation before administrator approval.'
                   );
@@ -460,6 +478,55 @@ export default function ExaminationDetailPage() {
       {notice && (
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs">
           {notice}
+        </div>
+      )}
+
+      {regenComparison && (
+        <div className="rounded-2xl border border-[var(--accent-primary)]/30 bg-[var(--selected-bg)]/40 p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-[var(--accent-primary)]">
+              Regeneration Comparison — Version v{regenComparison.versionNumber}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              {formatIstDateTime(regenComparison.generatedAt)}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 text-xs">
+            <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Allocated</div>
+              <div className="font-bold">{regenComparison.totalAllocated}</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Seats Changed</div>
+              <div className="font-bold">
+                {regenComparison.seatsChanged} ({regenComparison.seatChangePct}%)
+              </div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Sets Changed</div>
+              <div className="font-bold">
+                {regenComparison.setsChanged} ({regenComparison.setChangePct}%)
+              </div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Both Changed</div>
+              <div className="font-bold">{regenComparison.bothChanged}</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Unchanged Sets</div>
+              <div className="font-bold">{regenComparison.unavoidableUnchangedSets}</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Mandatory Conflicts</div>
+              <div
+                className={`font-bold ${
+                  regenComparison.mandatoryConflicts === 0 ? 'text-emerald-600' : 'text-red-500'
+                }`}
+              >
+                {regenComparison.mandatoryConflicts}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

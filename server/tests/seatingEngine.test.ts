@@ -351,4 +351,52 @@ describe('computeSeatingAllocation (Randomized & History-Aware)', () => {
       }
     }
   }, 30000);
+
+  it('produces genuinely different, conflict-free arrangements across 100 repeated regenerations', () => {
+    const { seats, adjacencies } = buildGrid(5, 3, 5);
+    const disabled = new Set(['R1-B1-C1', 'R3-B2-C3', 'R5-B3-C5']);
+    const usableSeats = seats.filter((s) => !disabled.has(s.seatCode));
+    const usableIds = new Set(usableSeats.map((s) => s.id));
+    const usableAdj = adjacencies.filter((a) => usableIds.has(a.seatId) && usableIds.has(a.adjacentSeatId));
+
+    let prevArrangement = new Map<string, { seatId: string; questionPaperSet: 'SET_A' | 'SET_B' | 'SET_C' }>();
+    const students: StudentInput[] = Array.from({ length: 72 }, (_, i) => ({
+      studentId: `regen-stu-${i + 1}`,
+      sectionId: 'sec-a1',
+    }));
+
+    for (let iter = 0; iter < 100; iter++) {
+      const res = computeSeatingAllocation({
+        students,
+        seats: usableSeats,
+        adjacencies: usableAdj,
+        seed: `regen-100-iter-${iter}`,
+        previousArrangement: prevArrangement.size > 0 ? prevArrangement : undefined,
+      });
+
+      expect(res.allocations).toHaveLength(72);
+      expect(res.validationResult.valid).toBe(true);
+      expect(res.validationResult.adjacentConflicts).toBe(0);
+      expect(res.validationResult.duplicateSeats).toBe(0);
+      expect(res.validationResult.duplicateStudents).toBe(0);
+
+      if (prevArrangement.size > 0) {
+        let changed = 0;
+        for (const a of res.allocations) {
+          const prev = prevArrangement.get(a.studentId);
+          if (!prev || prev.seatId !== a.seatId || prev.questionPaperSet !== a.questionPaperSet) {
+            changed++;
+          }
+        }
+        expect(changed).toBeGreaterThan(50);
+      }
+
+      prevArrangement = new Map(
+        res.allocations.map((a) => [
+          a.studentId,
+          { seatId: a.seatId, questionPaperSet: a.questionPaperSet },
+        ])
+      );
+    }
+  }, 30000);
 });

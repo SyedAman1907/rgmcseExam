@@ -645,6 +645,7 @@ async function computeSeatingOutsideTx(params: {
     randomSeed,
     studentSnapshot,
     historyListByStudent,
+    previousArrangement,
     classroomIds,
     totalUsableSeats: seats.length,
     classrooms,
@@ -1043,108 +1044,183 @@ export async function createExamination(input: CreateExaminationInput) {
   return createdExam;
 }
 
+const activeRegenerationLocks = new Set<string>();
+
 export async function generateSeatingForExamination(
   examinationId: string,
   generatedById: string,
   seed?: string,
   actorRole?: string
 ) {
-  const exam = await prisma.examination.findUnique({
-    where: { id: examinationId },
-    include: {
-      sections: true,
-      reservations: { where: { status: 'ACTIVE' } },
-    },
-  });
-
-  if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
-  if (
-    actorRole === 'FACULTY' &&
-    exam.createdById !== generatedById &&
-    !exam.sections.some((s) => s.facultyUserId === generatedById)
-  ) {
-    throw new AppError(403, 'FORBIDDEN', 'You can only generate seating for your own examinations.');
-  }
-  if (
-    ['PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(
-      exam.status
-    )
-  ) {
+  if (activeRegenerationLocks.has(examinationId)) {
     throw new AppError(
       409,
-      'EXAM_LOCKED',
-      'Cannot regenerate seating for a scheduled, published, ongoing, completed, or cancelled examination. Withdraw publication first.'
+      'REGENERATION_IN_PROGRESS',
+      'Seating generation or regeneration is already in progress for this examination. Please wait.'
     );
   }
+  activeRegenerationLocks.add(examinationId);
+  try {
+    const exam = await prisma.examination.findUnique({
+      where: { id: examinationId },
+      include: {
+        sections: true,
+        reservations: { where: { status: 'ACTIVE' } },
+      },
+    });
 
-  const computed = await computeSeatingOutsideTx({
-    cohortId: exam.cohortId,
-    subjectId: exam.subjectId,
-    startTime: exam.startTime,
-    sectionIds: exam.sections.map((s) => s.sectionId),
-    classroomIds: exam.reservations.map((r) => r.classroomId),
-    examinationId,
-    seed,
-  });
+    if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'Examination not found.');
+    if (
+      actorRole === 'FACULTY' &&
+      exam.createdById !== generatedById &&
+      !exam.sections.some((s) => s.facultyUserId === generatedById)
+    ) {
+      throw new AppError(403, 'FORBIDDEN', 'You can only generate seating for your own examinations.');
+    }
+    if (
+      ['PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(
+        exam.status
+      )
+    ) {
+      throw new AppError(
+        409,
+        'EXAM_LOCKED',
+        'Cannot regenerate seating for a scheduled, published, ongoing, completed, or cancelled examination. Withdraw publication first.'
+      );
+    }
 
-  return prisma.$transaction(
-    async (tx) => {
-      await tx.allocationVersion.updateMany({
-        where: { examinationId, isCurrent: true },
-        data: { isCurrent: false },
+    let computed = await computeSeatingOutsideTx({
+      cohortId: exam.cohortId,
+      subjectId: exam.subjectId,
+      startTime: exam.startTime,
+      sectionIds: exam.sections.map((s) => s.sectionId),
+      classroomIds: exam.reservations.map((r) => r.classroomId),
+      examinationId,
+      seed,
+    });
+
+    const prevMap = computed.previousArrangement;
+    if (prevMap && prevMap.size > 1) {
+      const hasAnyDiff = computed.allocations.some((a) => {
+        const prev = prevMap.get(a.studentId);
+        return !prev || prev.seatId !== a.seatId || prev.questionPaperSet !== a.questionPaperSet;
       });
-
-      const lastVersion = await tx.allocationVersion.findFirst({
-        where: { examinationId },
-        orderBy: { versionNumber: 'desc' },
-      });
-
-      const version = await tx.allocationVersion.create({
-        data: {
+      if (!hasAnyDiff && !seed) {
+        computed = await computeSeatingOutsideTx({
+          cohortId: exam.cohortId,
+          subjectId: exam.subjectId,
+          startTime: exam.startTime,
+          sectionIds: exam.sections.map((s) => s.sectionId),
+          classroomIds: exam.reservations.map((r) => r.classroomId),
           examinationId,
-          versionNumber: (lastVersion?.versionNumber ?? 0) + 1,
-          generatedById,
-          randomSeed: computed.randomSeed,
-          studentSnapshot: {
-            totalStudents: computed.studentSnapshot.length,
-            students: computed.studentSnapshot.map((s) => ({
-              ...s,
-              previousSets: computed.historyListByStudent.get(s.studentId) ?? [],
-            })),
+        });
+      }
+    }
+
+    let seatsChanged = 0;
+    let setsChanged = 0;
+    let bothChanged = 0;
+    let unavoidableUnchangedSets = 0;
+    if (prevMap && prevMap.size > 0) {
+      for (const a of computed.allocations) {
+        const prev = prevMap.get(a.studentId);
+        if (!prev) continue;
+        const seatDiff = prev.seatId !== a.seatId;
+        const setDiff = prev.questionPaperSet !== a.questionPaperSet;
+        if (seatDiff) seatsChanged++;
+        if (setDiff) setsChanged++;
+        else unavoidableUnchangedSets++;
+        if (seatDiff && setDiff) bothChanged++;
+      }
+    }
+
+    const totalAllocated = computed.allocations.length;
+    const saved = await prisma.$transaction(
+      async (tx) => {
+        await tx.allocationVersion.updateMany({
+          where: { examinationId, isCurrent: true },
+          data: { isCurrent: false },
+        });
+
+        const lastVersion = await tx.allocationVersion.findFirst({
+          where: { examinationId },
+          orderBy: { versionNumber: 'desc' },
+        });
+
+        const version = await tx.allocationVersion.create({
+          data: {
+            examinationId,
+            versionNumber: (lastVersion?.versionNumber ?? 0) + 1,
+            generatedById,
+            randomSeed: computed.randomSeed,
+            studentSnapshot: {
+              totalStudents: computed.studentSnapshot.length,
+              students: computed.studentSnapshot.map((s) => ({
+                ...s,
+                previousSets: computed.historyListByStudent.get(s.studentId) ?? [],
+              })),
+            },
+            classroomSnapshot: {
+              classroomIds: computed.classroomIds,
+              totalUsableSeats: computed.totalUsableSeats,
+              rooms: computed.classrooms,
+            },
+            setDistribution: computed.setDistribution,
+            validationResult: computed.validationResult as unknown as Prisma.InputJsonValue,
+            isCurrent: true,
           },
-          classroomSnapshot: {
-            classroomIds: computed.classroomIds,
-            totalUsableSeats: computed.totalUsableSeats,
-            rooms: computed.classrooms,
-          },
-          setDistribution: computed.setDistribution,
-          validationResult: computed.validationResult as unknown as Prisma.InputJsonValue,
-          isCurrent: true,
-        },
-      });
+        });
 
-      await tx.seatingAllocation.createMany({
-        data: computed.allocations.map((a) => ({
-          examinationId,
-          allocationVersionId: version.id,
-          ...a,
-        })),
-      });
+        await tx.seatingAllocation.createMany({
+          data: computed.allocations.map((a) => ({
+            examinationId,
+            allocationVersionId: version.id,
+            ...a,
+          })),
+        });
 
-      await tx.examination.update({
-        where: { id: examinationId },
-        data: { status: 'PENDING_APPROVAL', publicationConfirmed: false, rejectionReason: null },
-      });
+        await tx.examination.update({
+          where: { id: examinationId },
+          data: { status: 'PENDING_APPROVAL', publicationConfirmed: false, rejectionReason: null },
+        });
 
-      return {
-        version,
-        totalAllocated: computed.allocations.length,
-        setDistribution: computed.setDistribution,
-        validationResult: computed.validationResult,
-      };
-    },
-    { timeout: 20000 }
-  );
+        return version;
+      },
+      { timeout: 20000 }
+    );
+
+    const regenerationComparison = {
+      isRegeneration: Boolean(prevMap && prevMap.size > 0),
+      totalAllocated,
+      seatsChanged,
+      setsChanged,
+      bothChanged,
+      unavoidableUnchangedSets,
+      seatChangePct: totalAllocated > 0 && prevMap?.size ? Math.round((seatsChanged / totalAllocated) * 100) : 100,
+      setChangePct: totalAllocated > 0 && prevMap?.size ? Math.round((setsChanged / totalAllocated) * 100) : 100,
+      horizontalConflicts: computed.validationResult.adjacentConflicts,
+      verticalConflicts: 0,
+      previousUnitConflicts: computed.validationResult.consecutiveRepetitions,
+      mandatoryConflicts:
+        computed.validationResult.adjacentConflicts +
+        computed.validationResult.consecutiveRepetitions +
+        computed.validationResult.duplicateSeats +
+        computed.validationResult.duplicateStudents +
+        computed.validationResult.unallocatedStudents,
+      versionNumber: saved.versionNumber,
+      generatedAt: saved.generatedAt.toISOString(),
+    };
+
+    return {
+      version: saved,
+      totalAllocated,
+      setDistribution: computed.setDistribution,
+      validationResult: computed.validationResult,
+      regenerationComparison,
+    };
+  } finally {
+    activeRegenerationLocks.delete(examinationId);
+  }
 }
 
 export interface ConflictStudentDetail {
