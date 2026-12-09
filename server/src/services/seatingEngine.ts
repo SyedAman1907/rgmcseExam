@@ -46,6 +46,8 @@ export interface AllocationResultItem {
 export interface AllocationValidationSummary {
   valid: boolean;
   adjacentConflicts: number;
+  threeChairConflicts: number;
+  forbiddenBenchPatterns: number;
   consecutiveRepetitions: number;
   duplicateSeats: number;
   duplicateStudents: number;
@@ -54,6 +56,110 @@ export interface AllocationValidationSummary {
 }
 
 const SETS: QuestionPaperSet[] = ['SET_A', 'SET_B', 'SET_C'];
+
+export const ALLOWED_FIVE_CHAIR_PATTERNS: QuestionPaperSet[][] = [
+  ['SET_A', 'SET_C', 'SET_B', 'SET_A', 'SET_C'], // A C B A C
+  ['SET_B', 'SET_C', 'SET_A', 'SET_B', 'SET_C'], // B C A B C
+  ['SET_B', 'SET_A', 'SET_C', 'SET_B', 'SET_A'], // B A C B A
+  ['SET_C', 'SET_A', 'SET_B', 'SET_C', 'SET_A'], // C A B C A
+  ['SET_C', 'SET_B', 'SET_A', 'SET_C', 'SET_B'], // C B A C B
+];
+
+export const FORBIDDEN_FIVE_CHAIR_PATTERN: QuestionPaperSet[] = [
+  'SET_A',
+  'SET_B',
+  'SET_C',
+  'SET_A',
+  'SET_B',
+];
+
+export interface BenchRuleIssue {
+  type: 'THREE_CHAIR_CONFLICT' | 'FORBIDDEN_BENCH_PATTERN';
+  classroomId: string;
+  row: number;
+  bench: number;
+  chairs: number[];
+  seatCodes: string[];
+  sets: QuestionPaperSet[];
+  message: string;
+}
+
+export function inspectBenchRules(
+  allocations: Array<{
+    classroomId: string;
+    row: number;
+    bench: number;
+    chair: number;
+    seatCode: string;
+    questionPaperSet: QuestionPaperSet;
+  }>
+): {
+  threeChairConflicts: number;
+  forbiddenBenchPatterns: number;
+  issues: BenchRuleIssue[];
+} {
+  const byBench = new Map<string, typeof allocations>();
+  for (const a of allocations) {
+    const key = `${a.classroomId}:${a.row}:${a.bench}`;
+    const list = byBench.get(key) ?? [];
+    list.push(a);
+    byBench.set(key, list);
+  }
+
+  let threeChairConflicts = 0;
+  let forbiddenBenchPatterns = 0;
+  const issues: BenchRuleIssue[] = [];
+
+  for (const list of byBench.values()) {
+    const sorted = [...list].sort((a, b) => a.chair - b.chair);
+    // Check every 3 consecutive physical chairs on the bench (skip across disabled/empty gaps)
+    for (let i = 0; i <= sorted.length - 3; i++) {
+      const c1 = sorted[i];
+      const c2 = sorted[i + 1];
+      const c3 = sorted[i + 2];
+      if (c2.chair !== c1.chair + 1 || c3.chair !== c2.chair + 1) continue;
+      const s1 = c1.questionPaperSet;
+      const s2 = c2.questionPaperSet;
+      const s3 = c3.questionPaperSet;
+      if (s1 === s2 || s2 === s3 || s1 === s3) {
+        threeChairConflicts++;
+        issues.push({
+          type: 'THREE_CHAIR_CONFLICT',
+          classroomId: c1.classroomId,
+          row: c1.row,
+          bench: c1.bench,
+          chairs: [c1.chair, c2.chair, c3.chair],
+          seatCodes: [c1.seatCode, c2.seatCode, c3.seatCode],
+          sets: [s1, s2, s3],
+          message: `Three-chair uniqueness violated on Row ${c1.row} Bench ${c1.bench} (Chairs ${c1.chair}, ${c2.chair}, ${c3.chair}: ${s1}, ${s2}, ${s3}).`,
+        });
+      }
+    }
+
+    // Check full 5-chair bench against allowed patterns (reject A B C A B)
+    if (sorted.length === 5) {
+      const seq = sorted.map((x) => x.questionPaperSet);
+      const isAllowed = ALLOWED_FIVE_CHAIR_PATTERNS.some((pat) =>
+        pat.every((p, idx) => p === seq[idx])
+      );
+      if (!isAllowed) {
+        forbiddenBenchPatterns++;
+        issues.push({
+          type: 'FORBIDDEN_BENCH_PATTERN',
+          classroomId: sorted[0].classroomId,
+          row: sorted[0].row,
+          bench: sorted[0].bench,
+          chairs: sorted.map((x) => x.chair),
+          seatCodes: sorted.map((x) => x.seatCode),
+          sets: seq,
+          message: `Forbidden 5-chair bench pattern (${seq.map((s) => s.replace('SET_', '')).join(' ')}) on Row ${sorted[0].row} Bench ${sorted[0].bench}.`,
+        });
+      }
+    }
+  }
+
+  return { threeChairConflicts, forbiddenBenchPatterns, issues };
+}
 
 function createSeededRng(seedStr: string): () => number {
   let h = 2166136261 >>> 0;
@@ -174,6 +280,7 @@ export function validateAllocationResult(params: {
     }
   }
 
+  const benchCheck = inspectBenchRules(allocations);
   const unallocatedStudents = Math.max(0, students.length - seenStudents.size);
   const compliant = students.length - consecutiveRepetitions;
   const historicalCompliancePct =
@@ -182,11 +289,15 @@ export function validateAllocationResult(params: {
   return {
     valid:
       adjacentConflicts === 0 &&
+      benchCheck.threeChairConflicts === 0 &&
+      benchCheck.forbiddenBenchPatterns === 0 &&
       consecutiveRepetitions === 0 &&
       duplicateSeats === 0 &&
       duplicateStudents === 0 &&
       unallocatedStudents === 0,
     adjacentConflicts,
+    threeChairConflicts: benchCheck.threeChairConflicts,
+    forbiddenBenchPatterns: benchCheck.forbiddenBenchPatterns,
     consecutiveRepetitions,
     duplicateSeats,
     duplicateStudents,
@@ -313,6 +424,105 @@ function solveColoringWithBacktracking(params: {
   return { sets: finalSets, fairnessCost, balanceSpread };
 }
 
+function colorBenchesWithAllowedPatterns(params: {
+  orderedSeats: SeatNode[];
+  targetCounts: Record<QuestionPaperSet, number>;
+  rng: () => number;
+  previousArrangement?: Map<string, { seatId: string; questionPaperSet: QuestionPaperSet }>;
+}): QuestionPaperSet[] | null {
+  const { orderedSeats, targetCounts, rng } = params;
+  const seatIdxByKey = new Map<string, number>();
+  orderedSeats.forEach((s, idx) => {
+    seatIdxByKey.set(`${s.classroomId}:${s.row}:${s.bench}:${s.chair}`, idx);
+  });
+
+  // Group seats into bench columns: (classroomId, bench) -> sorted rows
+  const columnsMap = new Map<string, { classroomId: string; bench: number; rows: Array<{ row: number; seats: Array<{ idx: number; chair: number }> }> }>();
+  for (let idx = 0; idx < orderedSeats.length; idx++) {
+    const s = orderedSeats[idx];
+    if (s.chair < 1 || s.chair > 5) return null; // Not a standard 5-chair bench layout
+    const colKey = `${s.classroomId}:${s.bench}`;
+    let col = columnsMap.get(colKey);
+    if (!col) {
+      col = { classroomId: s.classroomId, bench: s.bench, rows: [] };
+      columnsMap.set(colKey, col);
+    }
+    let rowEntry = col.rows.find((r) => r.row === s.row);
+    if (!rowEntry) {
+      rowEntry = { row: s.row, seats: [] };
+      col.rows.push(rowEntry);
+    }
+    rowEntry.seats.push({ idx, chair: s.chair });
+  }
+
+  const columns = [...columnsMap.values()];
+  for (const col of columns) {
+    col.rows.sort((a, b) => a.row - b.row);
+  }
+
+  const assigned = new Array<QuestionPaperSet>(orderedSeats.length);
+  const totalCounts: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
+
+  // Solve each bench column independently (no cross-bench adjacency in 5x3x5 layout)
+  for (const col of fisherYatesShuffle(columns, rng)) {
+    const rowPatterns: Array<QuestionPaperSet[] | null> = new Array(col.rows.length).fill(null);
+    const usedPatternsInCol = new Set<number>();
+
+    const solveCol = (rIdx: number): boolean => {
+      if (rIdx === col.rows.length) return true;
+      const curRow = col.rows[rIdx];
+      const prevRow = rIdx > 0 ? col.rows[rIdx - 1] : null;
+      const prevPat = rIdx > 0 ? rowPatterns[rIdx - 1] : null;
+
+      // Score allowed 5-chair patterns by vertical compatibility, pattern diversity, and target balance
+      const candidates = ALLOWED_FIVE_CHAIR_PATTERNS.map((pat, patIdx) => ({ pat, patIdx }))
+        .filter(({ pat }) => {
+          if (!prevRow || !prevPat || curRow.row !== prevRow.row + 1) return true;
+          return curRow.seats.every((s) => {
+            const hasPrev = prevRow.seats.some((ps) => ps.chair === s.chair);
+            return !hasPrev || pat[s.chair - 1] !== prevPat[s.chair - 1];
+          });
+        })
+        .map(({ pat, patIdx }) => {
+          let balanceScore = 0;
+          for (const s of curRow.seats) {
+            const set = pat[s.chair - 1];
+            const deficit = targetCounts[set] - totalCounts[set];
+            balanceScore += deficit > 0 ? -deficit * 4 : Math.abs(deficit) * 8;
+          }
+          const repeatPenalty = usedPatternsInCol.has(patIdx) ? 15 : 0;
+          return { pat, patIdx, score: balanceScore + repeatPenalty + rng() * 12 };
+        })
+        .sort((a, b) => a.score - b.score);
+
+      for (const { pat, patIdx } of candidates) {
+        rowPatterns[rIdx] = pat;
+        const wasUsed = usedPatternsInCol.has(patIdx);
+        usedPatternsInCol.add(patIdx);
+        for (const s of curRow.seats) totalCounts[pat[s.chair - 1]]++;
+
+        if (solveCol(rIdx + 1)) return true;
+
+        for (const s of curRow.seats) totalCounts[pat[s.chair - 1]]--;
+        if (!wasUsed) usedPatternsInCol.delete(patIdx);
+        rowPatterns[rIdx] = null;
+      }
+      return false;
+    };
+
+    if (!solveCol(0)) return null;
+
+    col.rows.forEach((r, rIdx) => {
+      const pat = rowPatterns[rIdx]!;
+      for (const s of r.seats) {
+        assigned[s.idx] = pat[s.chair - 1];
+      }
+    });
+  }
+
+  return assigned;
+}
+
 function colorSeatsWithTargets(params: {
   n: number;
   neighborIndices: number[][];
@@ -417,10 +627,14 @@ function matchStudentsToColoredSeats(params: {
 
   const paired = new Array<StudentInput>(n);
   for (const item of withAllowed) {
-    // Rank allowed sets by remaining available seats of that color + historical fairness
+    const prevCur = previousArrangement?.get(item.student.studentId);
+    // Rank allowed sets: prefer changing set from previousArrangement, then historical fairness, then remaining pool
     const candidates = item.allowed
       .filter((s) => seatPool[s].length > 0)
       .sort((a, b) => {
+        const samePrevA = prevCur && a === prevCur.questionPaperSet ? 1 : 0;
+        const samePrevB = prevCur && b === prevCur.questionPaperSet ? 1 : 0;
+        if (samePrevA !== samePrevB) return samePrevA - samePrevB;
         const countA = item.student.history?.setCounts[a] ?? 0;
         const countB = item.student.history?.setCounts[b] ?? 0;
         if (countA !== countB) return countA - countB;
@@ -568,15 +782,22 @@ export function computeSeatingAllocation(params: {
     let fairnessCost = 0;
     let balanceSpread = 0;
 
-    if (attempt % 2 === 0 || targetCounts.SET_A + targetCounts.SET_B + targetCounts.SET_C > 0 && students.some((s) => getAllowedSetsForStudent(s.history).length === 1)) {
-      // Color seats first respecting target set quotas, then match constrained students randomly
-      const seatColors = colorSeatsWithTargets({
-        n: orderedSeats.length,
-        neighborIndices,
-        targetCounts,
-        rng,
-        maxSteps: Math.max(400, orderedSeats.length * 25),
-      });
+    if (attempt % 2 === 0 || (targetCounts.SET_A + targetCounts.SET_B + targetCounts.SET_C > 0 && students.some((s) => getAllowedSetsForStudent(s.history).length === 1))) {
+      // First try strict 5-chair allowed bench pattern coloring (A C B A C, B C A B C, B A C B A, C A B C A, C B A C B)
+      const seatColors =
+        colorBenchesWithAllowedPatterns({
+          orderedSeats,
+          targetCounts,
+          rng,
+          previousArrangement,
+        }) ??
+        colorSeatsWithTargets({
+          n: orderedSeats.length,
+          neighborIndices,
+          targetCounts,
+          rng,
+          maxSteps: Math.max(400, orderedSeats.length * 25),
+        });
       if (seatColors) {
         const matched = matchStudentsToColoredSeats({
           students,
@@ -635,6 +856,19 @@ export function computeSeatingAllocation(params: {
         if (prevCur.seatId === seatId) regenRepeats += 2;
         if (prevCur.questionPaperSet === sets[i]) regenRepeats += 1;
       }
+    }
+
+    const candidateAllocs = orderedSeats.map((seat, idx) => ({
+      classroomId: seat.classroomId,
+      row: seat.row,
+      bench: seat.bench,
+      chair: seat.chair,
+      seatCode: seat.seatCode,
+      questionPaperSet: sets[idx],
+    }));
+    const benchCheck = inspectBenchRules(candidateAllocs);
+    if (benchCheck.threeChairConflicts > 0 || benchCheck.forbiddenBenchPatterns > 0) {
+      continue;
     }
 
     const score =

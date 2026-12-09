@@ -306,60 +306,74 @@ export default function StudentPortalPage() {
           </div>
         )}
 
-        {result?.state === 'PENDING_ALLOCATION' && (
-          <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
-            <div className="flex items-center gap-2 font-semibold text-lg">
-              <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
-              Seating Allocation In Progress
-            </div>
-            <p className="text-sm text-[var(--text-secondary)]">
-              You are enrolled for {result.subject?.name} ({result.subject?.code}). Seating allocation is currently being finalized and will appear here once published.
-            </p>
-          </div>
-        )}
-
         {(result?.state === 'NO_EXAM_SCHEDULED' || result?.state === 'NO_EXAM') && (
           <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-center space-y-2 shadow-xs">
-            <h2 className="text-xl font-semibold text-[var(--text-primary)]">You're all clear!</h2>
+            <h2 className="text-xl font-semibold text-[var(--text-primary)]">No examination scheduled for today.</h2>
             <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
-              No examinations are scheduled for you today. Enjoy your day and keep learning!
+              You have no upcoming or active examinations scheduled right now.
             </p>
           </div>
         )}
 
         {(result?.state === 'AWAITING_PUBLICATION' || result?.state === 'NOT_YET_PUBLISHED' || result?.state === 'PENDING_APPROVAL' || result?.state === 'AWAITING_APPROVAL' || result?.state === 'PENDING_ALLOCATION' || result?.state === 'UPCOMING') && (
-          <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-2 shadow-xs">
+          <div className="p-8 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] space-y-3 shadow-xs">
             <div className="flex items-center gap-2 font-semibold text-lg">
               <Clock className="w-5 h-5 text-[var(--accent-primary)]" />
-              {result.state === 'UPCOMING'
-                ? 'Seat details will be available soon'
+              {result.state === 'UPCOMING' || result.state === 'AWAITING_PUBLICATION' || result.state === 'NOT_YET_PUBLISHED'
+                ? 'Approved — Scheduled for Publication'
                 : result.state === 'PENDING_ALLOCATION'
                   ? 'Seating Allocation In Progress'
-                  : result.state === 'AWAITING_APPROVAL'
-                    ? 'Awaiting Administrator Approval'
-                    : 'Awaiting Examination Publication'}
+                  : 'Seating Under Verification'}
             </div>
             <p className="text-sm text-[var(--text-secondary)]">
               {result.studentName ? `${result.studentName} (${result.registrationNumber}) — ` : ''}
-              Your seating arrangement for {result.subject?.name} ({result.subject?.code})
-              {result.state === 'UPCOMING'
-                ? ` will be available at ${result.publicationTime ? new Date(result.publicationTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'the scheduled publication time'} IST.`
-                : result.state === 'AWAITING_APPROVAL'
-                  ? ' is awaiting administrator approval before seats can be published.'
-                  : result.state === 'PENDING_ALLOCATION'
-                    ? ' is being allocated and will appear here once published.'
-                    : ' will be available at the scheduled publication time.'}
+              {result.state === 'PENDING_APPROVAL' || result.state === 'AWAITING_APPROVAL'
+                ? 'Your seating arrangement is under verification.'
+                : result.state === 'PENDING_ALLOCATION'
+                  ? 'Your seating allocation is being finalized and will appear here once published.'
+                  : `Your seating arrangement for ${result.subject?.name ?? 'your examination'} (${result.subject?.code ?? ''}) is approved and will appear automatically at the scheduled publication time.`}
             </p>
-            {result.startTime && (
-              <p className="text-xs text-[var(--text-secondary)]">
-                Examination Start Time:{' '}
-                <span className="font-medium text-[var(--text-primary)]">
-                  {new Date(result.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
-                </span>
-              </p>
-            )}
-            {(result.state === 'UPCOMING' || result.state === 'AWAITING_PUBLICATION') && countdownText && (
-              <div className="pt-2 flex items-center gap-2 text-xs text-[var(--accent-primary)] font-semibold">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs">
+              {result.subject && (
+                <div className="rounded-xl bg-[var(--bg-primary)] px-3 py-2 border border-[var(--border-color)]">
+                  <div className="text-[11px] text-[var(--text-secondary)]">Subject &amp; Unit</div>
+                  <div className="font-semibold text-[var(--text-primary)] mt-0.5">
+                    {result.subject.name} ({result.subject.code})
+                    {result.examType ? ` • ${String(result.examType).replace(/_/g, ' ')}` : ''}
+                  </div>
+                </div>
+              )}
+              {result.startTime && (
+                <div className="rounded-xl bg-[var(--bg-primary)] px-3 py-2 border border-[var(--border-color)]">
+                  <div className="text-[11px] text-[var(--text-secondary)]">Examination Start Time</div>
+                  <div className="font-semibold text-[var(--text-primary)] mt-0.5">
+                    {new Date(result.startTime).toLocaleString('en-IN', {
+                      timeZone: 'Asia/Kolkata',
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                      hour12: true,
+                    })}{' '}
+                    IST
+                  </div>
+                </div>
+              )}
+              {result.publicationTime && (
+                <div className="rounded-xl bg-[var(--bg-primary)] px-3 py-2 border border-[var(--border-color)]">
+                  <div className="text-[11px] text-[var(--text-secondary)]">Scheduled Publication Time</div>
+                  <div className="font-semibold text-[var(--text-primary)] mt-0.5">
+                    {new Date(result.publicationTime).toLocaleString('en-IN', {
+                      timeZone: 'Asia/Kolkata',
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                      hour12: true,
+                    })}{' '}
+                    IST
+                  </div>
+                </div>
+              )}
+            </div>
+            {(result.state === 'UPCOMING' || result.state === 'AWAITING_PUBLICATION' || result.state === 'NOT_YET_PUBLISHED') && countdownText && (
+              <div className="pt-1 flex items-center gap-2 text-xs text-[var(--accent-primary)] font-semibold">
                 <span>Seat details will appear automatically in:</span>
                 <span className="px-2.5 py-1 rounded-lg bg-[var(--selected-bg)] font-mono text-sm tabular-nums">
                   {countdownText}
@@ -412,8 +426,15 @@ export default function StudentPortalPage() {
             'AVAILABLE',
             'SERVICE_UNAVAILABLE',
           ].includes(result.state) && (
-            <div className="p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-sm text-[var(--text-secondary)]">
-              Status ({result.state}) for {result.registrationNumber}. Please check back shortly.
+            <div className="p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] text-sm text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-3">
+              <span>We are refreshing your examination status for {result.registrationNumber}. Please check again in a moment.</span>
+              <button
+                type="button"
+                onClick={() => void performLookup(regInput || result.registrationNumber, false)}
+                className="px-3 py-1.5 rounded-lg bg-[#007AFF] text-white text-xs font-semibold"
+              >
+                Refresh Status
+              </button>
             </div>
           )}
 
@@ -449,6 +470,7 @@ export default function StudentPortalPage() {
                   <div className="font-semibold text-sm mt-1 break-words">{result.examination.subject.name}</div>
                   <div className="text-xs text-[var(--text-secondary)]">
                     {result.examination.subject.code} • {result.examination.examType.replace(/_/g, ' ')}
+                    {result.examination.cohortLabel ? ` • ${result.examination.cohortLabel}` : ''}
                   </div>
                 </div>
                 <div className="min-w-0">

@@ -90,6 +90,35 @@ export default function SettingsDataPage() {
     queryFn: async () => (await api.get('/settings/test-data/preview')).data.data,
   });
 
+  const { data: mock22, refetch: refetchMock22 } = useQuery<{
+    subjectCount: number;
+    mappingCount: number;
+    totalMockStudents: number;
+    regularStudents: number;
+    lateralStudents: number;
+    groupACount: number;
+    groupBCount: number;
+    sectionCounts: Record<string, number>;
+  }>({
+    queryKey: ['mock-2-2-preview'],
+    queryFn: async () => (await api.get('/settings/mock-2-2/preview')).data.data,
+  });
+  const [mockBusy, setMockBusy] = useState(false);
+
+  async function handleMockAction(endpoint: string, successMessage: string) {
+    setError('');
+    setMockBusy(true);
+    try {
+      await api.post(endpoint);
+      setResultMsg(successMessage);
+      await Promise.all([handleRefreshAll(), refetchMock22(), qc.invalidateQueries({ queryKey: ['subjects'] })]);
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    } finally {
+      setMockBusy(false);
+    }
+  }
+
   async function handleRefreshAll() {
     await Promise.all([
       refetchDb(),
@@ -342,6 +371,69 @@ export default function SettingsDataPage() {
             <Trash2 className="w-4 h-4" /> Clear All Test Data
           </button>
         </div>
+      </div>
+
+      {/* Second-Year (2-2) Mock Data & Integration */}
+      <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold">II Year II Semester (2-2) Integration &amp; Mock Dataset</h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Provisional 2-2 subjects (DTI, SE, OS, AIT, DBMS), 27 faculty mappings, and isolated 432 synthetic mock students (isTestRecord = true).
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={mockBusy}
+              onClick={() => void handleMockAction('/settings/mock-2-2/setup-mappings', 'Configured 5 second-year subjects and 27 provisional faculty mappings.')}
+              className="h-9 px-3 rounded-xl border border-[var(--border-color)] hover:border-[var(--accent-primary)] text-xs font-semibold"
+            >
+              Setup 2-2 Subjects &amp; Mappings
+            </button>
+            <button
+              type="button"
+              disabled={mockBusy}
+              onClick={() => void handleMockAction('/settings/mock-2-2/generate', 'Generated 432 second-year mock students (384 Regular + 48 Lateral) & subject enrollments.')}
+              className="h-9 px-3 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold"
+            >
+              Generate 432 Mock Students
+            </button>
+            <button
+              type="button"
+              disabled={mockBusy}
+              onClick={() => void refetchMock22()}
+              className="h-9 px-3 rounded-xl border border-[var(--border-color)] text-xs font-medium"
+            >
+              Verify Mock Data
+            </button>
+          </div>
+        </div>
+
+        {mock22 && (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+            <div className="rounded-xl bg-[var(--bg-primary)] p-3 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">2-2 Subjects</div>
+              <div className="font-bold text-base">{mock22.subjectCount} / 5</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-primary)] p-3 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Faculty Mappings</div>
+              <div className="font-bold text-base">{mock22.mappingCount} / 27</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-primary)] p-3 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Mock Students</div>
+              <div className="font-bold text-base">{mock22.totalMockStudents}</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-primary)] p-3 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Regular / Lateral</div>
+              <div className="font-bold text-base">{mock22.regularStudents} / {mock22.lateralStudents}</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-primary)] p-3 border border-[var(--border-color)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">Group A / B</div>
+              <div className="font-bold text-base">{mock22.groupACount} / {mock22.groupBCount}</div>
+            </div>
+          </div>
+        )}
       </div>
 
       <Modal

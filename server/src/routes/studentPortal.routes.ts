@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { normalizeRegistrationNumber, resolveStudentGroup } from '../utils/registration.js';
+import { identifyRegistrationCohort, normalizeRegistrationNumber, resolveStudentGroup } from '../utils/registration.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
 import { getLocalStore } from '../config/localStore.js';
 import {
@@ -13,6 +13,10 @@ import {
 const router = Router();
 
 const lookupCache = new Map<string, { data: unknown; message: string; expiresAt: number }>();
+
+export function clearStudentLookupCache() {
+  lookupCache.clear();
+}
 
 function getCachedLookup(regNo: string) {
   const entry = lookupCache.get(regNo);
@@ -180,7 +184,16 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     try {
       student = await prisma.student.findUnique({
         where: { registrationNumber: regNo },
-        select: { id: true, registrationNumber: true, fullName: true, isActive: true },
+        select: {
+          id: true,
+          registrationNumber: true,
+          fullName: true,
+          isActive: true,
+          enrollments: {
+            include: { cohort: { select: { id: true, studentYear: true, semester: true } } },
+            orderBy: { updatedAt: 'desc' },
+          },
+        },
       });
     } catch (dbErr) {
       return sendSuccess(
@@ -198,12 +211,27 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       );
     }
 
+    const prefixInfo = identifyRegistrationCohort(regNo);
+    const matchingEnrollment =
+      student.enrollments.find(
+        (e) =>
+          prefixInfo &&
+          e.cohort.studentYear === prefixInfo.studentYear &&
+          e.cohort.semester === prefixInfo.semester
+      ) ?? student.enrollments[0];
+    const verifiedCohortId = matchingEnrollment?.cohortId;
+    const cohortLabel = matchingEnrollment
+      ? `${matchingEnrollment.cohort.studentYear.replace('_YEAR', ' Year')} ${matchingEnrollment.cohort.semester.replace('_SEMESTER', ' Semester')}`
+      : prefixInfo
+        ? `${prefixInfo.studentYear.replace('_YEAR', ' Year')} ${prefixInfo.semester.replace('_SEMESTER', ' Semester')}`
+        : undefined;
+
     const now = new Date();
     const nowMs = now.getTime();
     const groupInfo = resolveStudentGroup(regNo);
     const groupLabel = groupInfo ? `Group ${groupInfo}` : 'Group A';
 
-    // 1. Check current verified/latest seating allocation for any active or upcoming examination
+    // 1. Check current verified/latest seating allocation for any active or upcoming examination in the student's verified cohort
     let allocation;
     try {
       allocation = await prisma.seatingAllocation.findFirst({
@@ -211,6 +239,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
           studentId: student.id,
           allocationVersion: { isCurrent: true },
           examination: {
+            ...(verifiedCohortId ? { cohortId: verifiedCohortId } : {}),
             status: { notIn: ['CANCELLED', 'REJECTED'] },
             endTime: { gt: now },
           },
@@ -289,14 +318,14 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         }
 
         if (upcomingRosterExam) {
-          let state: 'AWAITING_APPROVAL' | 'AWAITING_PUBLICATION' | 'PENDING_ALLOCATION' | 'UPCOMING';
+          let state: 'PENDING_APPROVAL' | 'AWAITING_PUBLICATION' | 'PENDING_ALLOCATION' | 'UPCOMING';
           const status = upcomingRosterExam.status;
           const pubConfirmed = upcomingRosterExam.publicationConfirmed;
           const pubMs = new Date(upcomingRosterExam.publicationTime).getTime();
 
-          if (status === 'DRAFT' || status === 'PENDING_APPROVAL' || status === 'ALLOCATED') {
-            state = 'AWAITING_APPROVAL';
-          } else if (!pubConfirmed) {
+          if (['DRAFT', 'PENDING_APPROVAL', 'ALLOCATED', 'RETURNED_FOR_CORRECTION'].includes(status)) {
+            state = 'PENDING_APPROVAL';
+          } else if (['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED'].includes(status) && !pubConfirmed) {
             state = 'AWAITING_PUBLICATION';
           } else if (nowMs < pubMs) {
             state = 'UPCOMING';
@@ -316,7 +345,9 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
               startTime: upcomingRosterExam.startTime,
               serverTime: now.toISOString(),
             },
-            'Examination seating allocation is pending'
+            state === 'PENDING_APPROVAL'
+              ? 'Your seating arrangement is under verification.'
+              : 'Examination seating allocation is pending'
           );
         }
       }
@@ -415,28 +446,37 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
     const endMs = exam.endTime.getTime();
     const visibilityEndMs = Math.min(startMs + 10 * 60 * 1000, endMs);
 
-    // Reconcile status immediately if scheduler hasn't ticked yet (without blocking response)
-    const desiredStatus = nowMs >= startMs ? 'ONGOING' : 'PUBLISHED';
-    if (exam.status !== desiredStatus) {
-      void prisma.examination
-        .updateMany({
-          where: {
-            id: exam.id,
-            publicationConfirmed: true,
-            status: { in: ['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED', 'PUBLISHED'] },
-          },
-          data: { status: desiredStatus },
-        })
-        .catch(() => {
-          // Scheduler will reconcile on next 5s tick
-        });
+    const isApprovedStatus = ['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED', 'PUBLISHED', 'ONGOING'].includes(
+      exam.status
+    );
+    const isPublishedToStudents =
+      (exam.publicationConfirmed && nowMs >= pubMs) ||
+      ['PUBLISHED', 'ONGOING'].includes(exam.status);
+
+    // Reconcile status immediately if publicationTime has arrived and scheduler hasn't ticked yet
+    if (isPublishedToStudents && nowMs < endMs) {
+      const desiredStatus = nowMs >= startMs ? 'ONGOING' : 'PUBLISHED';
+      if (exam.status !== desiredStatus) {
+        void prisma.examination
+          .updateMany({
+            where: {
+              id: exam.id,
+              publicationConfirmed: true,
+              status: { in: ['APPROVED', 'VERIFIED', 'PUBLICATION_SCHEDULED', 'PUBLISHED'] },
+            },
+            data: { status: desiredStatus },
+          })
+          .catch(() => {
+            // Scheduler will reconcile on next 5s tick
+          });
+      }
     }
 
-    if (!exam.publicationConfirmed) {
+    if (!isApprovedStatus) {
       return sendSuccess(
         res,
         {
-          state: 'AWAITING_APPROVAL',
+          state: 'PENDING_APPROVAL',
           registrationNumber: regNo,
           studentName: student.fullName,
           subject: exam.subject,
@@ -444,17 +484,18 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
           publicationConfirmed: exam.publicationConfirmed,
           publicationTime: exam.publicationTime,
           startTime: exam.startTime,
+          endTime: exam.endTime,
           serverTime: now.toISOString(),
         },
-        'Awaiting administrator examination approval'
+        'Your seating arrangement is under verification.'
       );
     }
 
-    if (nowMs < pubMs) {
+    if (!exam.publicationConfirmed || nowMs < pubMs) {
       return sendSuccess(
         res,
         {
-          state: 'UPCOMING',
+          state: exam.publicationConfirmed ? 'UPCOMING' : 'AWAITING_PUBLICATION',
           registrationNumber: regNo,
           studentName: student.fullName,
           subject: exam.subject,
@@ -462,9 +503,12 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
           publicationConfirmed: exam.publicationConfirmed,
           publicationTime: exam.publicationTime,
           startTime: exam.startTime,
+          endTime: exam.endTime,
           serverTime: now.toISOString(),
         },
-        'Seating scheduled for publication'
+        nowMs < pubMs
+          ? 'Examination approved and scheduled for publication.'
+          : 'Approved by administrator; publication pending confirmation.'
       );
     }
 
@@ -472,10 +516,13 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
       return sendSuccess(
         res,
         {
-          state: 'COMPLETED',
+          state: 'VISIBILITY_CLOSED',
           registrationNumber: regNo,
           studentName: student.fullName,
           subject: exam.subject,
+          examType: exam.examType,
+          startTime: exam.startTime,
+          endTime: exam.endTime,
           serverTime: now.toISOString(),
         },
         'Examination visibility window closed'
@@ -497,6 +544,7 @@ async function handleSeatLookup(req: Request, res: Response, next: NextFunction)
         startTime: exam.startTime,
         endTime: exam.endTime,
         subject: exam.subject,
+        cohortLabel,
         facultyName: examSection?.facultyNameSnapshot ?? 'Assigned Faculty',
         section: allocation.section.name,
         group: groupLabel,

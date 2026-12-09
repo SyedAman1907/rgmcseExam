@@ -48,7 +48,7 @@ export async function runSchedulerTick(): Promise<void> {
   const now = new Date();
 
   try {
-    // 1. Publish confirmed examinations whose publicationTime has arrived
+    // 1. Publish approved/confirmed examinations whose publicationTime has arrived
     const toPublish = await prisma.examination.findMany({
       where: {
         status: { in: ['PUBLICATION_SCHEDULED', 'APPROVED', 'VERIFIED'] },
@@ -57,10 +57,24 @@ export async function runSchedulerTick(): Promise<void> {
         endTime: { gt: now },
         seatingAllocations: { some: {} },
       },
-      select: { id: true, startTime: true },
+      select: {
+        id: true,
+        startTime: true,
+        allocationVersions: {
+          where: { isCurrent: true },
+          select: { validationResult: true },
+          take: 1,
+        },
+      },
     });
 
     for (const exam of toPublish) {
+      const val = exam.allocationVersions[0]?.validationResult as
+        | { valid?: boolean; totalMandatoryConflicts?: number }
+        | undefined;
+      if (val && (val.valid === false || (val.totalMandatoryConflicts ?? 0) > 0)) {
+        continue;
+      }
       const nextStatus = exam.startTime <= now ? 'ONGOING' : 'PUBLISHED';
       await prisma.$transaction([
         prisma.examination.update({

@@ -5,6 +5,7 @@ import { AppError } from '../middleware/errorHandler.js';
 import {
   computeSeatingAllocation,
   getAllowedSetsForStudent,
+  inspectBenchRules,
   StudentHistoryEntry,
 } from './seatingEngine.js';
 import { env } from '../config/env.js';
@@ -264,6 +265,8 @@ export async function generateSeatingInTx(
   const allocations: ReturnType<typeof computeSeatingAllocation>['allocations'] = [];
   const setDistribution: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
   let totalAdjacentConflicts = 0;
+  let totalThreeChairConflicts = 0;
+  let totalForbiddenBenchPatterns = 0;
   let totalConsecutiveReps = 0;
   let totalDuplicateSeats = 0;
   let totalDuplicateStudents = 0;
@@ -559,6 +562,8 @@ async function computeSeatingOutsideTx(params: {
   const allocations: ReturnType<typeof computeSeatingAllocation>['allocations'] = [];
   const setDistribution: Record<QuestionPaperSet, number> = { SET_A: 0, SET_B: 0, SET_C: 0 };
   let totalAdjacentConflicts = 0;
+  let totalThreeChairConflicts = 0;
+  let totalForbiddenBenchPatterns = 0;
   let totalConsecutiveReps = 0;
   let totalDuplicateSeats = 0;
   let totalDuplicateStudents = 0;
@@ -609,6 +614,8 @@ async function computeSeatingOutsideTx(params: {
     setDistribution.SET_B += secResult.setDistribution.SET_B;
     setDistribution.SET_C += secResult.setDistribution.SET_C;
     totalAdjacentConflicts += secResult.validationResult.adjacentConflicts;
+    totalThreeChairConflicts += secResult.validationResult.threeChairConflicts;
+    totalForbiddenBenchPatterns += secResult.validationResult.forbiddenBenchPatterns;
     totalConsecutiveReps += secResult.validationResult.consecutiveRepetitions;
     totalDuplicateSeats += secResult.validationResult.duplicateSeats;
     totalDuplicateStudents += secResult.validationResult.duplicateStudents;
@@ -618,11 +625,15 @@ async function computeSeatingOutsideTx(params: {
   const validationResult = {
     valid:
       totalAdjacentConflicts === 0 &&
+      totalThreeChairConflicts === 0 &&
+      totalForbiddenBenchPatterns === 0 &&
       totalConsecutiveReps === 0 &&
       totalDuplicateSeats === 0 &&
       totalDuplicateStudents === 0 &&
       totalUnallocated === 0,
     adjacentConflicts: totalAdjacentConflicts,
+    threeChairConflicts: totalThreeChairConflicts,
+    forbiddenBenchPatterns: totalForbiddenBenchPatterns,
     consecutiveRepetitions: totalConsecutiveReps,
     duplicateSeats: totalDuplicateSeats,
     duplicateStudents: totalDuplicateStudents,
@@ -840,7 +851,8 @@ export async function createExamination(input: CreateExaminationInput) {
 
   if (overlappingExams.length > 0) {
     const overlapExamIds = overlappingExams.map((e) => e.id);
-    const [otherAlloc, overlappingMembership] = await Promise.all([
+    const facultyIds = [...new Set(mappings.map((m) => m.facultyUserId))];
+    const [otherAlloc, overlappingMembership, overlappingFacultyDuty] = await Promise.all([
       prisma.seatingAllocation.findFirst({
         where: {
           examinationId: { in: overlapExamIds },
@@ -866,6 +878,16 @@ export async function createExamination(input: CreateExaminationInput) {
         },
         select: { student: { select: { registrationNumber: true } } },
       }),
+      prisma.examinationSection.findFirst({
+        where: {
+          examinationId: { in: overlapExamIds },
+          facultyUserId: { in: facultyIds },
+        },
+        select: {
+          facultyNameSnapshot: true,
+          examination: { select: { title: true } },
+        },
+      }),
     ]);
 
     if (otherAlloc) {
@@ -880,6 +902,13 @@ export async function createExamination(input: CreateExaminationInput) {
         409,
         'STUDENT_CONFLICT',
         `Student ${overlappingMembership.student.registrationNumber} already has an overlapping examination scheduled during this time window.`
+      );
+    }
+    if (overlappingFacultyDuty) {
+      throw new AppError(
+        409,
+        'FACULTY_CONFLICT',
+        `Faculty ${overlappingFacultyDuty.facultyNameSnapshot} is already assigned to supervise "${overlappingFacultyDuty.examination.title}" during this time window.`
       );
     }
   }
@@ -1121,16 +1150,37 @@ export async function generateSeatingForExamination(
     let setsChanged = 0;
     let bothChanged = 0;
     let unavoidableUnchangedSets = 0;
+    let benchPatternsChanged = 0;
     if (prevMap && prevMap.size > 0) {
+      const prevBySeat = new Map<string, QuestionPaperSet>();
       for (const a of computed.allocations) {
         const prev = prevMap.get(a.studentId);
         if (!prev) continue;
+        prevBySeat.set(prev.seatId, prev.questionPaperSet);
         const seatDiff = prev.seatId !== a.seatId;
         const setDiff = prev.questionPaperSet !== a.questionPaperSet;
         if (seatDiff) seatsChanged++;
         if (setDiff) setsChanged++;
         else unavoidableUnchangedSets++;
         if (seatDiff && setDiff) bothChanged++;
+      }
+      const prevBenchSeq = new Map<string, string[]>();
+      const curBenchSeq = new Map<string, string[]>();
+      for (const a of [...computed.allocations].sort((x, y) => x.chair - y.chair)) {
+        const bKey = `${a.classroomId}:${a.row}:${a.bench}`;
+        const curList = curBenchSeq.get(bKey) ?? [];
+        curList.push(a.questionPaperSet);
+        curBenchSeq.set(bKey, curList);
+        const prevSetAtSeat = prevBySeat.get(a.seatId);
+        if (prevSetAtSeat) {
+          const pList = prevBenchSeq.get(bKey) ?? [];
+          pList.push(prevSetAtSeat);
+          prevBenchSeq.set(bKey, pList);
+        }
+      }
+      for (const [bKey, curList] of curBenchSeq.entries()) {
+        const pList = prevBenchSeq.get(bKey) ?? [];
+        if (pList.join(',') !== curList.join(',')) benchPatternsChanged++;
       }
     }
 
@@ -1195,14 +1245,19 @@ export async function generateSeatingForExamination(
       seatsChanged,
       setsChanged,
       bothChanged,
+      benchPatternsChanged,
       unavoidableUnchangedSets,
       seatChangePct: totalAllocated > 0 && prevMap?.size ? Math.round((seatsChanged / totalAllocated) * 100) : 100,
       setChangePct: totalAllocated > 0 && prevMap?.size ? Math.round((setsChanged / totalAllocated) * 100) : 100,
       horizontalConflicts: computed.validationResult.adjacentConflicts,
       verticalConflicts: 0,
+      threeChairConflicts: computed.validationResult.threeChairConflicts,
+      forbiddenBenchPatterns: computed.validationResult.forbiddenBenchPatterns,
       previousUnitConflicts: computed.validationResult.consecutiveRepetitions,
       mandatoryConflicts:
         computed.validationResult.adjacentConflicts +
+        computed.validationResult.threeChairConflicts +
+        computed.validationResult.forbiddenBenchPatterns +
         computed.validationResult.consecutiveRepetitions +
         computed.validationResult.duplicateSeats +
         computed.validationResult.duplicateStudents +
@@ -1655,6 +1710,20 @@ export async function verifyExaminationAllocation(
     });
   }
 
+  const benchRuleCheck = inspectBenchRules(allocations);
+  for (const issue of benchRuleCheck.issues) {
+    const roomNo = allocations.find((a) => a.classroomId === issue.classroomId)?.classroom.roomNumber ?? '';
+    conflicts.push({
+      type: issue.type,
+      roomNumber: roomNo,
+      seatCode: issue.seatCodes.join(', '),
+      message: issue.message,
+      explanation: issue.message,
+      recommendedResolution:
+        'Regenerate seating so every 3 consecutive chairs have distinct sets and only allowed 5-chair bench patterns are used.',
+    });
+  }
+
   const totalMandatoryConflicts =
     duplicateStudents +
     duplicateSeats +
@@ -1665,6 +1734,8 @@ export async function verifyExaminationAllocation(
     capacityViolations +
     horizontalConflicts +
     verticalConflicts +
+    benchRuleCheck.threeChairConflicts +
+    benchRuleCheck.forbiddenBenchPatterns +
     consecutiveSetRepetitions +
     unitUniquenessViolations +
     invalidSets +
@@ -1768,6 +1839,8 @@ export async function verifyExaminationAllocation(
     adjacentConflicts: horizontalConflicts + verticalConflicts,
     horizontalConflicts,
     verticalConflicts,
+    threeChairConflicts: benchRuleCheck.threeChairConflicts,
+    forbiddenBenchPatterns: benchRuleCheck.forbiddenBenchPatterns,
     frontConflicts,
     behindConflicts,
     historicalSetConflicts: consecutiveSetRepetitions + unitUniquenessViolations,

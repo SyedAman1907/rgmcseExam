@@ -4,6 +4,7 @@ import { Client as PgClient } from 'pg';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { isDevFixtureMode } from '../config/devFixtures.js';
+import { clearStudentLookupCache } from '../routes/studentPortal.routes.js';
 
 export type RealtimeEventType =
   | 'student.created'
@@ -47,8 +48,13 @@ const staffSubscribers = new Set<StaffSubscriber>();
 const publicSubscribers = new Set<Response>();
 const seenEventIds = new Set<string>();
 const PUBLIC_EVENT_TYPES = new Set<RealtimeEventType>([
+  'examination.approved',
   'examination.published',
+  'examination.started',
+  'examination.completed',
   'examination.cancelled',
+  'examination.updated',
+  'seating.generated',
 ]);
 
 let pgListener: PgClient | null = null;
@@ -67,6 +73,7 @@ function trackEventId(eventId: string): boolean {
 }
 
 function broadcastToSubscribers(payload: RealtimeEventPayload) {
+  clearStudentLookupCache();
   const safePayload = {
     type: payload.type,
     entityId: payload.entityId,

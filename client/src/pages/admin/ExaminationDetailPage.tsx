@@ -168,6 +168,7 @@ export default function ExaminationDetailPage() {
     seatsChanged: number;
     setsChanged: number;
     bothChanged: number;
+    benchPatternsChanged?: number;
     unavoidableUnchangedSets: number;
     seatChangePct: number;
     setChangePct: number;
@@ -509,8 +510,8 @@ export default function ExaminationDetailPage() {
               </div>
             </div>
             <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
-              <div className="text-[11px] text-[var(--text-secondary)]">Both Changed</div>
-              <div className="font-bold">{regenComparison.bothChanged}</div>
+              <div className="text-[11px] text-[var(--text-secondary)]">Bench Patterns Changed</div>
+              <div className="font-bold">{regenComparison.benchPatternsChanged ?? regenComparison.bothChanged}</div>
             </div>
             <div className="rounded-xl bg-[var(--bg-secondary)] p-2.5 border border-[var(--border-color)]">
               <div className="text-[11px] text-[var(--text-secondary)]">Unchanged Sets</div>

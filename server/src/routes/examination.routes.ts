@@ -827,9 +827,44 @@ router.post(
           'Cannot approve examination because seating allocation validation failed.'
         );
       }
-      const exam = await prisma.examination.update({
-        where: { id },
-        data: { status: 'APPROVED', rejectionReason: null },
+      const now = new Date();
+      const shouldPublishNow = existing.publicationTime <= now;
+      const nextStatus = shouldPublishNow ? (existing.startTime <= now ? 'ONGOING' : 'PUBLISHED') : 'APPROVED';
+
+      const exam = await prisma.$transaction(async (tx) => {
+        const updated = await tx.examination.update({
+          where: { id },
+          data: {
+            status: nextStatus,
+            publicationConfirmed: true,
+            rejectionReason: null,
+          },
+        });
+        const existingJob = await tx.publicationJob.findFirst({
+          where: { examinationId: id },
+          select: { id: true },
+        });
+        if (existingJob) {
+          await tx.publicationJob.update({
+            where: { id: existingJob.id },
+            data: {
+              scheduledFor: existing.publicationTime,
+              status: shouldPublishNow ? 'COMPLETED' : 'PENDING',
+              executedAt: shouldPublishNow ? now : null,
+              lastError: null,
+            },
+          });
+        } else {
+          await tx.publicationJob.create({
+            data: {
+              examinationId: id,
+              scheduledFor: existing.publicationTime,
+              status: shouldPublishNow ? 'COMPLETED' : 'PENDING',
+              executedAt: shouldPublishNow ? now : null,
+            },
+          });
+        }
+        return updated;
       });
       await recordAuditLog({
         actorId: req.user!.sub,
@@ -837,11 +872,22 @@ router.post(
         action: 'APPROVE_EXAMINATION',
         entityType: 'Examination',
         entityId: id,
-        newValues: { status: 'APPROVED' },
+        newValues: { status: nextStatus, publicationConfirmed: true },
         requestId: req.requestId,
       });
       void publishRealtimeEvent('examination.approved', { entityId: id });
-      return sendSuccess(res, exam, 'Examination approved by administrator');
+      if (shouldPublishNow) {
+        void publishRealtimeEvent(nextStatus === 'ONGOING' ? 'examination.started' : 'examination.published', {
+          entityId: id,
+        });
+      }
+      return sendSuccess(
+        res,
+        exam,
+        shouldPublishNow
+          ? 'Examination approved and published to students'
+          : 'Examination approved and scheduled for automatic publication'
+      );
     } catch (err) {
       next(err);
     }

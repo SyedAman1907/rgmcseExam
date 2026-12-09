@@ -172,9 +172,12 @@ export function usePublicRealtimeSync(onExamChanged: () => void) {
       es.onopen = () => {
         retryDelay = 5000;
       };
+      es.addEventListener('examination.approved', trigger);
       es.addEventListener('examination.published', trigger);
       es.addEventListener('examination.started', trigger);
+      es.addEventListener('examination.completed', trigger);
       es.addEventListener('examination.cancelled', trigger);
+      es.addEventListener('examination.updated', trigger);
       es.addEventListener('seating.generated', trigger);
       es.onerror = () => {
         es?.close();

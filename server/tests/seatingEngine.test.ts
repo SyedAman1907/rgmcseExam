@@ -8,7 +8,9 @@ beforeAll(() => {
 });
 
 import {
+  ALLOWED_FIVE_CHAIR_PATTERNS,
   computeSeatingAllocation,
+  inspectBenchRules,
   SeatNode,
   AdjacencyEdge,
   StudentInput,
@@ -377,6 +379,8 @@ describe('computeSeatingAllocation (Randomized & History-Aware)', () => {
       expect(res.allocations).toHaveLength(72);
       expect(res.validationResult.valid).toBe(true);
       expect(res.validationResult.adjacentConflicts).toBe(0);
+      expect(res.validationResult.threeChairConflicts).toBe(0);
+      expect(res.validationResult.forbiddenBenchPatterns).toBe(0);
       expect(res.validationResult.duplicateSeats).toBe(0);
       expect(res.validationResult.duplicateStudents).toBe(0);
 
@@ -399,4 +403,56 @@ describe('computeSeatingAllocation (Randomized & History-Aware)', () => {
       );
     }
   }, 30000);
+
+  it('accepts all 5 allowed bench patterns and rejects A B C A B plus all 3-chair alternating/repeat patterns', () => {
+    for (const pat of ALLOWED_FIVE_CHAIR_PATTERNS) {
+      const allocs = pat.map((set, idx) => ({
+        classroomId: 'room-3010',
+        row: 1,
+        bench: 1,
+        chair: idx + 1,
+        seatCode: `R1-B1-C${idx + 1}`,
+        questionPaperSet: set,
+      }));
+      const check = inspectBenchRules(allocs);
+      expect(check.threeChairConflicts).toBe(0);
+      expect(check.forbiddenBenchPatterns).toBe(0);
+    }
+
+    // Forbidden A B C A B
+    const abcab = (['SET_A', 'SET_B', 'SET_C', 'SET_A', 'SET_B'] as const).map((set, idx) => ({
+      classroomId: 'room-3010',
+      row: 1,
+      bench: 1,
+      chair: idx + 1,
+      seatCode: `R1-B1-C${idx + 1}`,
+      questionPaperSet: set,
+    }));
+    expect(inspectBenchRules(abcab).forbiddenBenchPatterns).toBe(1);
+
+    // Forbidden 3-chair patterns: A B A, B C B, C A C, A C A, B A B, C B C, A A B, B B C, C C A
+    const forbiddenTriples = [
+      ['SET_A', 'SET_B', 'SET_A'],
+      ['SET_B', 'SET_C', 'SET_B'],
+      ['SET_C', 'SET_A', 'SET_C'],
+      ['SET_A', 'SET_C', 'SET_A'],
+      ['SET_B', 'SET_A', 'SET_B'],
+      ['SET_C', 'SET_B', 'SET_C'],
+      ['SET_A', 'SET_A', 'SET_B'],
+      ['SET_B', 'SET_B', 'SET_C'],
+      ['SET_C', 'SET_C', 'SET_A'],
+    ] as const;
+
+    for (const triple of forbiddenTriples) {
+      const allocs = triple.map((set, idx) => ({
+        classroomId: 'room-3010',
+        row: 1,
+        bench: 1,
+        chair: idx + 1,
+        seatCode: `R1-B1-C${idx + 1}`,
+        questionPaperSet: set,
+      }));
+      expect(inspectBenchRules(allocs).threeChairConflicts).toBeGreaterThanOrEqual(1);
+    }
+  });
 });

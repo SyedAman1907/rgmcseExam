@@ -9,6 +9,12 @@ import { AppError } from '../middleware/errorHandler.js';
 import { publishRealtimeEvent } from '../services/realtime.service.js';
 import { env } from '../config/env.js';
 import { adminApiLimiter } from '../config/rateLimit.js';
+import {
+  deleteSecondYearMockData,
+  generateSecondYearMockData,
+  previewSecondYearMockData,
+  setupSecondYearSubjectsAndMappings,
+} from '../services/secondYearMock.service.js';
 
 const router = Router();
 router.use(authenticate);
@@ -496,6 +502,60 @@ router.post('/settings/test-data/clear', authorize('ADMIN'), async (req: Authent
       result,
       'Tagged test data cleared successfully. Official records preserved.'
     );
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Second-Year (2-2) Integration & Mock Data Management (Admin Only)
+router.post('/settings/mock-2-2/setup-mappings', authorize('ADMIN'), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const result = await setupSecondYearSubjectsAndMappings();
+    void publishRealtimeEvent('subject.updated');
+    void publishRealtimeEvent('mapping.updated');
+    void publishRealtimeEvent('faculty.updated');
+    return sendSuccess(res, result, 'Second-year subjects and 27 provisional faculty mappings configured');
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/settings/mock-2-2/generate', authorize('ADMIN'), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const result = await generateSecondYearMockData();
+    void publishRealtimeEvent('student.created');
+    void publishRealtimeEvent('roster.imported');
+    void publishRealtimeEvent('mapping.updated');
+    return sendSuccess(res, result, 'Generated 432 second-year mock students and subject enrollments');
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/settings/mock-2-2/preview', authorize('ADMIN'), async (_req, res: Response, next: NextFunction) => {
+  try {
+    const result = await previewSecondYearMockData();
+    return sendSuccess(res, result, 'Second-year mock dataset verification retrieved');
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/settings/mock-2-2/delete', authorize('ADMIN'), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const phrase = String(req.body?.confirmationPhrase || '').trim();
+    const password = String(req.body?.password || '');
+    if (phrase !== 'DELETE MOCK DATA') {
+      throw new AppError(400, 'CONFIRMATION_MISMATCH', 'Please type DELETE MOCK DATA exactly to confirm.');
+    }
+    const admin = await prisma.user.findUnique({ where: { id: req.user!.sub } });
+    if (!admin || admin.role !== 'ADMIN' || !(await bcrypt.compare(password, admin.passwordHash))) {
+      throw new AppError(401, 'INVALID_PASSWORD', 'Administrator password verification failed.');
+    }
+    const result = await deleteSecondYearMockData();
+    void publishRealtimeEvent('student.deleted');
+    void publishRealtimeEvent('roster.updated');
+    return sendSuccess(res, result, 'Second-year mock students deleted safely; third-year records preserved.');
   } catch (err) {
     next(err);
   }
